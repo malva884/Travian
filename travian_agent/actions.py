@@ -171,6 +171,52 @@ _JS_CLICK_VIDEO_BONUS = """
     }
 """
 
+# CTA video 'Amplia del 25% piu' veloce' nel contratto di upgrade: il
+# marker '25%' nel testo + una parola di velocita' lo distinguono dalle
+# CTA gold/istantanee/capo cantiere che condividono lo stesso blocco.
+_JS_FIND_VIDEO_SPEEDUP = """
+    (scopes) => {
+        document.querySelectorAll('[data-tk-video-speedup]').forEach(
+            (e) => e.removeAttribute('data-tk-video-speedup')
+        );
+        const isVis = (el) => {
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 &&
+                s.display !== 'none' && s.visibility !== 'hidden';
+        };
+        for (const scopeSel of scopes) {
+            for (const scope of document.querySelectorAll(scopeSel)) {
+                for (const b of scope.querySelectorAll(
+                    'button, a.button, input[type="submit"], ' +
+                    'input[type="button"]'
+                )) {
+                    const txt = (
+                        (b.innerText || '') + ' ' + (b.value || '') + ' ' +
+                        (b.getAttribute('title') || '') + ' ' +
+                        (b.getAttribute('aria-label') || '')
+                    ).toLowerCase();
+                    if (!/25\\s*%/.test(txt)) continue;
+                    if (!/veloce|faster|schneller|rapide|quick|speed/i
+                        .test(txt)) continue;
+                    if (b.disabled ||
+                        /disabled/i.test(b.className || '') ||
+                        b.getAttribute('aria-disabled') === 'true') continue;
+                    if (!isVis(b)) continue;
+                    // Icona/prezzo gold nel bottone -> CTA a pagamento,
+                    // non il video-ad gratuito.
+                    if (b.querySelector(
+                        '[class*="gold" i], img[src*="gold" i]'
+                    )) continue;
+                    b.setAttribute('data-tk-video-speedup', '1');
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+"""
+
 # Numero di dialog/modal visibili (baseline per rilevare l'apertura del popup ad)
 _JS_DIALOG_COUNT = """
     () => Array.from(document.querySelectorAll(
@@ -398,6 +444,63 @@ class ActionExecutor:
             return await block.locator(".upgradeBlocked").count() > 0
         except Exception:  # noqa: BLE001
             return False
+
+    async def _video_speedup_button(self, page, scopes: list[str]):
+        """CTA video 'Amplia del 25% piu' veloce' nel contratto corrente.
+
+        Marca il bottone con data-tk-video-speedup e ritorna il locator;
+        None se il contratto non offre l'accelerazione video (server
+        senza feature, cap giornaliero raggiunto, CTA assente).
+        """
+        try:
+            found = await page.evaluate(_JS_FIND_VIDEO_SPEEDUP, scopes)
+        except Exception:  # noqa: BLE001
+            return None
+        if not found:
+            return None
+        loc = page.locator("[data-tk-video-speedup='1']").first
+        try:
+            if await loc.count() == 0:
+                return None
+            return loc
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _await_build_video_outcome(
+        self,
+        page,
+        base_dialogs: int,
+        base_pages: int,
+        timeout: float = 12.0,
+    ) -> str | None:
+        """Esito del click sul CTA video-speedup: 'ad' | 'nav' | None.
+
+        'ad' = popup video rilevato (overlay/iframe in pagina o nuova
+        scheda); 'nav' = redirect verso la vista villaggio (l'upgrade e'
+        partito senza popup); None = nessun effetto osservato entro il
+        timeout — il chiamante ripiega sul click ordinario.
+        """
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                if len(page.context.pages) > base_pages:
+                    return "ad"
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if await page.evaluate(_JS_AD_PRESENT, base_dialogs):
+                    return "ad"
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if re.search(
+                    r"/(resources|village|dorf[12]\.php)", page.url or ""
+                ):
+                    return "nav"
+            except Exception:  # noqa: BLE001
+                pass
+            await asyncio.sleep(0.5)
+        return None
 
     async def execute(self, action: Action, village_id: int | str = 0) -> ActionResult:
         logger.info("Azione %s -> %s", action.type.value, action.reason or "-")
@@ -1361,26 +1464,97 @@ class ActionExecutor:
                 )[:200]
             except Exception:  # noqa: BLE001
                 clicked_btn_html = ""
-            await human_click(page, button)
-
-            # Legends ts30: il click 'Costruisci edifici' esegue un
-            # redirect completo /slot?id=N -> /village (dorf2.php). Il
-            # check della coda deve partire sulla pagina NUOVA — sulla
-            # vecchia /slot produce falsi QUEUE_UNCONFIRMED.
-            try:
-                await page.wait_for_url(
-                    re.compile(r"/(resources|village|dorf[12]\.php)"),
-                    timeout=2500,
+            # Video Speedup 25% ('Amplia del 25% piu' veloce'): se il
+            # contratto espone il CTA viola e l'opzione e' attiva, il
+            # click apre lo stesso popup video-ad del bonus +15% — a
+            # fine video l'upgrade entra in coda col tempo ridotto.
+            # Fail-safe: popup mai aperto -> click ordinario, la build
+            # non deve mai fermarsi per il bonus opzionale.
+            video_btn = None
+            if getattr(self.settings, "video_build_speedup", True):
+                video_scope = (
+                    [
+                        f"#contract_building{gid}",
+                        f".buildingWrapper.gid{gid}",
+                    ]
+                    if gid > 0
+                    else [
+                        ".upgradeButtonsContainer",
+                        "#contract",
+                        "#build",
+                        ".buildingWrapper",
+                    ]
                 )
-            except Exception:
-                # Click a vuoto: il pulsante ha onclick="build_<token>();
-                # return false;" — fallback al click DOM nativo
-                # sull'elemento (non su coordinate) prima di attendere
-                # il redirect verso /village.
+                video_btn = await self._video_speedup_button(
+                    page, video_scope
+                )
+
+            used_video = False
+            if video_btn is not None:
+                base_dialogs = await page.evaluate(_JS_DIALOG_COUNT)
+                base_pages = (
+                    len(page.context.pages) if page.context else 1
+                )
                 try:
-                    await button.click(force=True, timeout=3000)
-                except Exception:
+                    clicked_btn_html = (
+                        await video_btn.evaluate("el => el.outerHTML")
+                        or ""
+                    )[:200]
+                except Exception:  # noqa: BLE001
                     pass
+                try:
+                    await video_btn.scroll_into_view_if_needed(
+                        timeout=3000
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                await human_click(page, video_btn)
+                outcome = await self._await_build_video_outcome(
+                    page, base_dialogs, base_pages
+                )
+                if outcome == "ad":
+                    logger.info(
+                        "Video speedup 25%%: popup ad aperto su slot %s, "
+                        "attesa fine video",
+                        slot_id,
+                    )
+                    await self._wait_for_video_ad_completion(
+                        page,
+                        base_dialog_count=base_dialogs,
+                        base_page_count=base_pages,
+                        popup_known_open=True,
+                    )
+                    used_video = True
+                elif outcome == "nav":
+                    used_video = True
+                else:
+                    logger.info(
+                        "Video speedup non avviato su slot %s (nessun "
+                        "ad rilevato): fallback sul pulsante Amplia",
+                        slot_id,
+                    )
+
+            if not used_video:
+                await human_click(page, button)
+
+                # Legends ts30: il click 'Costruisci edifici' esegue un
+                # redirect completo /slot?id=N -> /village (dorf2.php).
+                # Il check della coda deve partire sulla pagina NUOVA —
+                # sulla vecchia /slot produce falsi QUEUE_UNCONFIRMED.
+                try:
+                    await page.wait_for_url(
+                        re.compile(r"/(resources|village|dorf[12]\.php)"),
+                        timeout=2500,
+                    )
+                except Exception:
+                    # Click a vuoto: il pulsante ha
+                    # onclick="build_<token>(); return false;" — fallback
+                    # al click DOM nativo sull'elemento (non su
+                    # coordinate) prima di attendere il redirect.
+                    try:
+                        await button.click(force=True, timeout=3000)
+                    except Exception:
+                        pass
             try:
                 await page.wait_for_url(
                     re.compile(r"/(resources|village|dorf[12]\.php)"),
@@ -1761,20 +1935,23 @@ class ActionExecutor:
         base_page_count: int = 1,
         appear_timeout: float = 15.0,
         max_wait_seconds: float = 100.0,
+        popup_known_open: bool = False,
     ) -> bool:
         """Attende apertura e chiusura autonoma del popup del video ad.
 
         Fase 1 (max `appear_timeout`s): il popup deve APPARIRE — overlay con
         <video>/iframe ad in pagina oppure nuova scheda del browser. Se non
         appare, il click non e' andato a buon fine (evita falsi positivi).
+        ``popup_known_open`` salta la fase 1 quando il chiamante ha gia'
+        osservato l'apertura (es. il CTA video-speedup del contratto).
         Fase 2 (max `max_wait_seconds`s): il popup si chiude da solo a fine
         video; se resta aperto dopo la fine del video si prova la chiusura
         manuale via X del dialog che contiene l'ad (mai lo shop).
         """
         # --- fase 1: attesa apertura popup ---
         start = time.time()
-        opened = False
-        while time.time() - start < appear_timeout:
+        opened = popup_known_open
+        while not opened and time.time() - start < appear_timeout:
             try:
                 if len(page.context.pages) > base_page_count:
                     opened = True

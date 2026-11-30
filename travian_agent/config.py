@@ -325,6 +325,12 @@ class Settings:
     builder_enabled: bool = True
     # True = attiva automaticamente il bonus +15% sulle risorse guardando il video alla scadenza (8h)
     auto_video_bonus: bool = True
+    # True = quando il contratto di un upgrade offre il CTA video
+    # 'Amplia del 25% piu' veloce' lo usa al posto del click normale:
+    # stesso meccanismo video-ad del bonus +15%, costruzione in coda
+    # col tempo ridotto del 25%. Fail-safe: se il video non parte si
+    # ripiega sempre sul pulsante 'Amplia' ordinario.
+    video_build_speedup: bool = True
     # Grain Safety Net: margine netto grano minimo globale (unita'/ora);
     # sotto soglia gli upgrade non-grano sono bloccati.
     min_net_crop_threshold: float = 10.0
@@ -443,6 +449,9 @@ def _parse_account_item(item: dict) -> Settings:
                             allow_parallel_build=bool(item.get("allow_parallel_build", True)),
                             builder_enabled=bool(item.get("builder_enabled", True)),
                             auto_video_bonus=bool(item.get("auto_video_bonus", True)),
+                            video_build_speedup=bool(
+                                item.get("video_build_speedup", True)
+                            ),
                             min_net_crop_threshold=float(item.get("min_net_crop_threshold", 10.0)),
                             strategy_profile=str(item.get("strategy_profile", "balanced")),
                             tribe=str(item.get("tribe", "") or "").strip().lower(),
@@ -680,6 +689,7 @@ def save_accounts(accounts: list[Settings], allow_empty: bool = False) -> None:
             "allow_parallel_build": acc.allow_parallel_build,
             "builder_enabled": acc.builder_enabled,
             "auto_video_bonus": acc.auto_video_bonus,
+            "video_build_speedup": acc.video_build_speedup,
             "min_net_crop_threshold": acc.min_net_crop_threshold,
             "strategy_profile": acc.strategy_profile,
             "tribe": acc.tribe,
