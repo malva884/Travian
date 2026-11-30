@@ -1466,15 +1466,6 @@ def focus_intents(state: GameState, settings: Settings) -> list[Field]:
             1 for q in state.build_queue if not _queue_item_is_outer(q)
         )
         if inner_count >= 1:
-            # Cantiere interno occupato: niente fallback su step interni
-            # a priorita' inferiore, ma lo slot esterno (dorf1) resta
-            # utilizzabile — i campi della coda crescono in parallelo,
-            # dal piu' debole (crescita omogenea, perk romano/Plus).
-            if can_out:
-                return sorted(
-                    (f for f in unique if f.is_resource_field),
-                    key=lambda f: (f.level, f.slot_id),
-                )
             return []
     return [
         f for f in unique
