@@ -763,9 +763,12 @@ class HeroManager:
         focus = (settings.hero.attribute_focus or "auto").strip().lower()
         if focus in _ATTRIBUTE_LABELS:
             return focus
-        # auto: hammer -> forza, altrimenti risorse (fase economica)
+        # auto: fase economica (account giovane, <3 villaggi) -> risorse;
+        # il profilo aggressivo ruota su forza solo quando l'account e'
+        # consolidato — in bootstrap la produzione rende sempre di piu'.
         profile = (settings.strategy_profile or "").lower()
-        if "hammer" in profile or "aggressive" in profile:
+        aggressive = "hammer" in profile or "aggressive" in profile
+        if aggressive and len(getattr(settings, "villages", {}) or {}) >= 3:
             return "strength"
         return "resources"
 

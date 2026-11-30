@@ -564,7 +564,8 @@ class ActionExecutor:
                         '.buildingRow, .slotRow, li[data-gid], ' +
                         'tr[data-gid], [class*="queueElement" i], ' +
                         '[class*="buildQueue" i] > li, ' +
-                        '[class*="buildQueue" i] > div[data-gid]';
+                        '[class*="buildQueue" i] > div[data-gid], ' +
+                        '.buildingList li, .buildingsOverview li';
                     // Righe fittizie: slot libero e CTA premium (Gold,
                     // Plus, NPC, capo cantiere, instant, video,
                     // exchange) — non sono lavori in coda.
@@ -1450,7 +1451,7 @@ class ActionExecutor:
                             //    qualunque id/classe *queue*.
                             const linkRe = new RegExp(
                                 '(build\\\\.php|slot|building)' +
-                                '[?&][^"\']*\\\\bid=' + sidStr + '(?![0-9])'
+                                '[?&][^"\\']*\\\\bid=' + sidStr + '(?![0-9])'
                             );
                             for (const row of document.querySelectorAll(
                                 '.buildingList li, #buildingContract .buildingRow, ' +
