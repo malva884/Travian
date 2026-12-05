@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-11-27T18:15:12+00:00",
+  "host": "ts8.x1.europe.travian.com",
+  "url": "https://ts8.x1.europe.travian.com/slot?id=20&category=1",
+  "error_code": "BTN_NOT_FOUND",
+  "village_id": 18415,
+  "slot_id": 20,
+  "expected_gid": 10,
+  "detected_gid": 10,
+  "dedup_key": "BTN_NOT_FOUND:20",
+  "profile_version": 1,
+  "profile_calibrations": 1,
+  "routing_mode": "modern",
+  "empty_slot_gids": [
+    null,
+    -1
+  ],
+  "expected": {
+    "dom_gid": 10,
+    "url_is_building": true,
+    "slot_url_match": true
+  }
+}

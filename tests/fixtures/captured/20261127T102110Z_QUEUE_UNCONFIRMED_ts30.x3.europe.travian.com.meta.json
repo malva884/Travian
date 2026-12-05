@@ -1,0 +1,30 @@
+{
+  "captured_at": "2026-11-27T10:21:10+00:00",
+  "host": "ts30.x3.europe.travian.com",
+  "url": "https://ts30.x3.europe.travian.com/village",
+  "error_code": "QUEUE_UNCONFIRMED",
+  "village_id": 31555,
+  "slot_id": 9,
+  "expected_gid": 0,
+  "detected_gid": 18,
+  "dedup_key": "QUEUE_UNCONFIRMED:9",
+  "profile_version": 1,
+  "profile_calibrations": 1,
+  "routing_mode": "modern",
+  "empty_slot_gids": [
+    null,
+    -1
+  ],
+  "expected": {
+    "dom_gid": 18,
+    "url_is_building": false,
+    "slot_url_match": false
+  },
+  "extra": {
+    "queue_before": null,
+    "queue_after": 0,
+    "confirm_kind": null,
+    "clicked_button": "<button type=\"submit\" value=\"Amplia al livello 9\" id=\"button6b09598f102eb\" class=\"textButtonV1 green build\" onclick=\"build_sqPFjst9Huwh4X3rBnMyyxpX8gY9tyEp(); return false;\" version=\"textButtonV1\">\n\tA",
+    "page_url": "https://ts30.x3.europe.travian.com/village"
+  }
+}

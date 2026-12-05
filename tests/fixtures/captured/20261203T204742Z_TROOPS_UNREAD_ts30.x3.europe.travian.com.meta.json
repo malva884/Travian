@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-12-03T20:47:42+00:00",
+  "host": "ts30.x3.europe.travian.com",
+  "url": "https://ts30.x3.europe.travian.com/slot?id=39&tt=1",
+  "error_code": "TROOPS_UNREAD",
+  "village_id": 31555,
+  "slot_id": null,
+  "expected_gid": null,
+  "detected_gid": 16,
+  "dedup_key": "TROOPS_UNREAD:global",
+  "profile_version": 1,
+  "profile_calibrations": 3,
+  "routing_mode": "modern",
+  "empty_slot_gids": [
+    null,
+    -1,
+    0
+  ],
+  "expected": {
+    "dom_gid": 16,
+    "url_is_building": true
+  }
+}

@@ -2799,6 +2799,139 @@ class ActionExecutor:
                 f"(mittente '{sender_name}' -> '{target}' ({tx}|{ty})){dump_note}",
             )
 
+        # 4a. RI-ANCORAGGIO FORM: il click sul suggerimento autocomplete
+        # puo' far rigenerare il form di invio dal gioco (AJAX). In quel
+        # caso marker, reset campi e compilazione vengono persi e il
+        # submit spedirebbe le quantita' pre-compilate dal gioco (bug
+        # osservato: legno extra non previsto nei carichi). Se il marker
+        # manca, rimarco il form corrente, riazzero i campi quantita' e
+        # riscrivo destinazione + carico: la read-back sotto verifica
+        # allora il DOM effettivamente presente.
+        try:
+            _has_scope = bool(
+                await page.evaluate(
+                    "!!document.querySelector('[data-tts-sendform=\"1\"]')"
+                )
+            )
+        except Exception:  # noqa: BLE001
+            _has_scope = False
+        if not _has_scope:
+            logger.warning(
+                "Form mercato rigenerato dopo la compilazione verso "
+                "'%s': ri-ancoraggio e riscrittura del carico %s",
+                target, capped_resources,
+            )
+            try:
+                _reanchored = await page.evaluate(
+                    _JS_MARKET_QTY_INPUTS + """
+                    (payload) => {
+                        const res = payload.res || {};
+                        const f = findSendForm();
+                        if (!f) return false;
+                        f.setAttribute('data-tts-sendform', '1');
+                        const ti = findTargetInput();
+                        if (ti && !ti.disabled) {
+                            const na = (
+                                (ti.name || '') + ' ' + (ti.id || '')
+                            ).toLowerCase();
+                            if (!na.includes('dname') &&
+                                !na.includes('rename')) {
+                                ti.readOnly = false;
+                                ti.value = payload.target;
+                                for (const ev of ['input', 'change']) {
+                                    ti.dispatchEvent(
+                                        new Event(ev, {bubbles: true})
+                                    );
+                                }
+                            }
+                        }
+                        const ix = f.querySelector(
+                            'input[name="x"], input#x'
+                        );
+                        const iy = f.querySelector(
+                            'input[name="y"], input#y'
+                        );
+                        if (ix && !ix.disabled) {
+                            ix.value = String(payload.x);
+                            ix.dispatchEvent(
+                                new Event('input', {bubbles: true})
+                            );
+                            ix.dispatchEvent(
+                                new Event('change', {bubbles: true})
+                            );
+                        }
+                        if (iy && !iy.disabled) {
+                            iy.value = String(payload.y);
+                            iy.dispatchEvent(
+                                new Event('input', {bubbles: true})
+                            );
+                            iy.dispatchEvent(
+                                new Event('change', {bubbles: true})
+                            );
+                        }
+                        for (const inp of findQtyInputs()) {
+                            if (!f.contains(inp)) continue;
+                            try {
+                                inp.value = '';
+                                inp.dispatchEvent(
+                                    new Event('input', {bubbles: true})
+                                );
+                                inp.dispatchEvent(
+                                    new Event('change', {bubbles: true})
+                                );
+                            } catch (e) {}
+                        }
+                        const nameMap = {
+                            wood: 'lumber', clay: 'clay',
+                            iron: 'iron', crop: 'crop'
+                        };
+                        const idxMap = {
+                            wood: 'r1', clay: 'r2', iron: 'r3', crop: 'r4'
+                        };
+                        for (const [k, v] of Object.entries(res)) {
+                            const num = parseInt(v, 10);
+                            if (!num || num <= 0) continue;
+                            const n1 = nameMap[k], n2 = idxMap[k];
+                            const inp = Array.from(
+                                f.querySelectorAll('input')
+                            ).find(i => !i.disabled &&
+                                [i.name, i.id].some(
+                                    a => a === n1 || a === n2
+                                ));
+                            if (inp) {
+                                inp.focus();
+                                inp.value = String(num);
+                                inp.dispatchEvent(
+                                    new Event('input', {bubbles: true})
+                                );
+                                inp.dispatchEvent(
+                                    new Event('change', {bubbles: true})
+                                );
+                                inp.dispatchEvent(
+                                    new Event('blur', {bubbles: true})
+                                );
+                            }
+                        }
+                        return true;
+                    }
+                    """,
+                    {
+                        "res": capped_resources,
+                        "target": str(target),
+                        "x": tx,
+                        "y": ty,
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                _reanchored = False
+            if not _reanchored:
+                return ActionResult(
+                    False,
+                    "form di invio mercato rigenerato dal gioco e non "
+                    "ritrovato: invio annullato per sicurezza",
+                )
+            await sleep_human(0.3, 0.7)
+
         # 4b. VERIFICA READ-BACK: i valori realmente presenti nei campi
         # quantita' devono coincidere col carico previsto. Il form puo'
         # contenere quantita' precompilate dal gioco (max sendable, valori
@@ -2883,6 +3016,12 @@ class ActionExecutor:
                     f"{intended}: trovato {matched} (extra {extra_filled})"
                     f"{dump_note}",
                 )
+        else:
+            return ActionResult(
+                False,
+                "verifica del form mercato impossibile (form non "
+                "ritrovato): invio annullato per sicurezza",
+            )
 
         await sleep_human(self.settings.action_delay_min, self.settings.action_delay_max)
 

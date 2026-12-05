@@ -1,0 +1,31 @@
+{
+  "captured_at": "2026-12-03T17:33:01+00:00",
+  "host": "ts30.x3.europe.travian.com",
+  "url": "https://ts30.x3.europe.travian.com/village",
+  "error_code": "QUEUE_UNCONFIRMED",
+  "village_id": 31555,
+  "slot_id": 33,
+  "expected_gid": 23,
+  "detected_gid": 18,
+  "dedup_key": "QUEUE_UNCONFIRMED:33",
+  "profile_version": 1,
+  "profile_calibrations": 3,
+  "routing_mode": "modern",
+  "empty_slot_gids": [
+    null,
+    -1,
+    0
+  ],
+  "expected": {
+    "dom_gid": 18,
+    "url_is_building": false,
+    "slot_url_match": false
+  },
+  "extra": {
+    "queue_before": null,
+    "queue_after": 0,
+    "confirm_kind": null,
+    "clicked_button": "<button type=\"submit\" value=\"Costruzione edifici\" id=\"button6b11a7c35667f\" class=\"textButtonV1 green new\" onclick=\"build_Mnm8IMrxv4bPmfv83GPQnm0ND3fol56k(); return false;\" version=\"textButtonV1\">\n\tCos",
+    "page_url": "https://ts30.x3.europe.travian.com/village"
+  }
+}

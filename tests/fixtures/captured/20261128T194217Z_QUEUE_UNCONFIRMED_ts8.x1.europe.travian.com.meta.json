@@ -1,0 +1,30 @@
+{
+  "captured_at": "2026-11-28T19:42:17+00:00",
+  "host": "ts8.x1.europe.travian.com",
+  "url": "https://ts8.x1.europe.travian.com/village",
+  "error_code": "QUEUE_UNCONFIRMED",
+  "village_id": 18415,
+  "slot_id": 21,
+  "expected_gid": 25,
+  "detected_gid": 11,
+  "dedup_key": "QUEUE_UNCONFIRMED:21",
+  "profile_version": 1,
+  "profile_calibrations": 1,
+  "routing_mode": "modern",
+  "empty_slot_gids": [
+    null,
+    -1
+  ],
+  "expected": {
+    "dom_gid": 11,
+    "url_is_building": false,
+    "slot_url_match": false
+  },
+  "extra": {
+    "queue_before": null,
+    "queue_after": 0,
+    "confirm_kind": null,
+    "clicked_button": "<button type=\"submit\" value=\"Costruzione edifici\" id=\"button6b0b2e909d6b9\" class=\"textButtonV1 green new\" onclick=\"build_vD6nK2Os6a3saxsYT36aumPr9KdodKWt(); return false;\" version=\"textButtonV1\">\n\tCos",
+    "page_url": "https://ts8.x1.europe.travian.com/village"
+  }
+}
