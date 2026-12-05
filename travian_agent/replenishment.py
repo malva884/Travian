@@ -661,14 +661,25 @@ class TroopReplenishmentManager:
                 )
             except Exception:  # noqa: BLE001
                 FEEDER_KEEP_RATIO, FEEDER_CROP_KEEP_RATIO = 0.55, 0.25
+            # Riserva utente (resource_keep): se dichiarata sostituisce il
+            # keep_ratio proporzionale — stessa soglia usata da
+            # feeder_surplus, cosi' caserma e FEEDER_PUSH si allineano.
+            # 0<keep<1 = frazione di capienza, >=1 = quantita' assoluta.
+            keep_val = float(getattr(vcfg, "resource_keep", 0) or 0)
+
+            def _keep_amt(cap: int, ratio: float) -> int:
+                if keep_val > 0:
+                    return int(cap * keep_val) if keep_val < 1 else int(keep_val)
+                return int(cap * ratio)
+
             wh_cap = res.warehouse_capacity or 0
-            if wh_cap > 0:
-                keep_wh = int(wh_cap * FEEDER_KEEP_RATIO)
+            if wh_cap > 0 or keep_val >= 1:
+                keep_wh = _keep_amt(wh_cap, FEEDER_KEEP_RATIO)
                 for k in ("wood", "clay", "iron"):
                     reserve[k] = max(reserve.get(k, 0), keep_wh)
-            if granary > 0:
+            if granary > 0 or keep_val >= 1:
                 reserve["crop"] = max(
-                    reserve["crop"], int(granary * FEEDER_CROP_KEEP_RATIO)
+                    reserve["crop"], _keep_amt(granary, FEEDER_CROP_KEEP_RATIO)
                 )
             logger.debug(
                 "[%s] Replenishment: riserva feeder attiva in '%s' (%s)",

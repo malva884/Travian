@@ -157,6 +157,68 @@ class TestFeederSurplus:
         out = feeder_surplus(state)
         assert out == {"crop": 1_500}  # 4000 - 0.25*10000
 
+    def test_resource_keep_overrides_ratio(self):
+        """resource_keep >0: riserva assoluta utente sostituisce il ratio.
+
+        Con keep=2000 (vs 5500 del ratio) partono anche le risorse che
+        col keep_ratio sarebbero state trattenute; il grano usa la stessa
+        soglia assoluta invece del 25% del granaio.
+        """
+        state = _state(
+            wood=4_000, clay=4_000, iron=4_000, crop=9_000,
+            warehouse_capacity=10_000, granary_capacity=10_000,
+            crop_balance=500,
+        )
+        out = feeder_surplus(state, resource_keep=2_000)
+        assert out == {
+            "wood": 2_000,
+            "clay": 2_000,
+            "iron": 2_000,
+            "crop": FEED_CAP_PER_RESOURCE,  # 9000-2000=7000 -> cap mercante
+        }
+
+    def test_resource_keep_higher_than_ratio_tightens_reserve(self):
+        """resource_keep sopra il floor del ratio trattiene di piu'."""
+        state = _state(
+            wood=8_000, clay=7_999, iron=8_000, crop=8_000,
+            warehouse_capacity=10_000, granary_capacity=10_000,
+            crop_balance=100,
+        )
+        out = feeder_surplus(state, resource_keep=8_000)
+        # keep=8000: clay sotto soglia -> assente; le altre a zero -> assenti
+        assert out == {}
+
+    def test_resource_keep_keeps_negative_crop_guard(self):
+        """Con resource_keep basso e bilancio grano negativo resta la
+        soglia prudente del 60% del granaio (tutela truppe)."""
+        state = _state(
+            wood=0, clay=0, iron=0, crop=8_000,
+            warehouse_capacity=10_000, granary_capacity=10_000,
+            crop_balance=-50,
+        )
+        out = feeder_surplus(state, resource_keep=500)
+        assert out == {
+            "crop": int(8_000 - 10_000 * FEEDER_CROP_NEGATIVE_KEEP_RATIO)
+        }
+
+    def test_resource_keep_fraction_is_capacity_share(self):
+        """0 < resource_keep < 1: frazione della capienza (0.25 = 25%).
+
+        keep=0.25 su cap 10000 -> floor 2500: wood/clay in surplus,
+        iron sotto soglia; il grano usa la stessa frazione del granaio.
+        """
+        state = _state(
+            wood=6_000, clay=3_000, iron=2_400, crop=8_000,
+            warehouse_capacity=10_000, granary_capacity=10_000,
+            crop_balance=100,
+        )
+        out = feeder_surplus(state, resource_keep=0.25)
+        assert out == {
+            "wood": FEED_CAP_PER_RESOURCE,  # 6000-2500=3500 -> cap
+            "clay": 500,
+            "crop": FEED_CAP_PER_RESOURCE,  # 8000-2500=5500 -> cap
+        }
+
 
 # ---------------------------------------------------------------------------
 # _cap_feed_shipment: capping per-risorsa sul destinatario

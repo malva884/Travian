@@ -49,6 +49,7 @@ from .config import (
     load_accounts,
     save_accounts,
 )
+from .attacker_intel import AttackerIntelStore
 from .defense import DefenseManager, PendingReinforce
 from .expansion import (
     FEEDER_CROP_KEEP_RATIO,
@@ -139,6 +140,7 @@ _hero_managers: dict[str, HeroManager] = {}
 _defense_managers: dict[str, DefenseManager] = {}
 _replenish_managers: dict[str, TroopReplenishmentManager] = {}
 _war_stores: dict[str, WarStore] = {}
+_intel_stores: dict[str, AttackerIntelStore] = {}
 # Ultimi 18 campi dorf1 noti per villaggio (chiave account:newdid):
 # persistono per tutta la vita del processo, cosi' state.fields resta
 # completo anche nei cicli in cui l'agente visita solo dorf2.php o la
@@ -2290,6 +2292,7 @@ async def monitor_all_villages(
     defense_mgr: DefenseManager | None = None,
     replenish_mgr: TroopReplenishmentManager | None = None,
     war_store: WarStore | None = None,
+    intel: AttackerIntelStore | None = None,
 ) -> None:
     """Ciclo di controllo multi-villaggio per l'account corrente.
 
@@ -2664,6 +2667,7 @@ async def monitor_all_villages(
                         rally_slot=rally_def.slot_id if rally_def else 0,
                         market_slot=market_def.slot_id if market_def else 0,
                         prefix=vprefix,
+                        intel=intel,
                     )
                 except Exception as d_exc:
                     logger.warning(
@@ -3572,6 +3576,54 @@ async def monitor_all_villages(
                         "%s Errore farm target store: %s", vprefix, fs_exc
                     )
 
+            # 4.1.b2b Attacker Intelligence: report difensivi -> profili
+            # attaccanti (stile, orari, composizione). Throttled: una
+            # scansione account ogni ~20 min, i report_id gia' visti
+            # vengono saltati dal sensore (nessun dettaglio riaperto).
+            if (
+                intel is not None
+                and settings.defense.enabled
+                and getattr(
+                    settings.defense, "attacker_intel_enabled", True
+                )
+            ):
+                try:
+                    if (
+                        time.time() - float(intel.reports_scanned_ts or 0.0)
+                        >= 1200.0
+                    ):
+                        own_names = [
+                            v.name for v in villages if v.name
+                        ]
+                        own_coords = {
+                            (v.x, v.y)
+                            for v in villages
+                            if v.x is not None and v.y is not None
+                        }
+                        def_reports = await observer.read_defense_reports(
+                            own_names=own_names,
+                            own_coords=own_coords,
+                            limit=20,
+                            detail_limit=5,
+                            skip_ids=set(intel.seen_reports),
+                        )
+                        diag = getattr(
+                            observer, "last_defense_scan", None
+                        )
+                        if isinstance(diag, dict) and diag:
+                            intel.last_scan_diag = diag
+                        intel.process_defense_reports(
+                            def_reports,
+                            fake_troop_threshold=(
+                                settings.defense.fake_troop_threshold
+                            ),
+                        )
+                except Exception as intel_exc:
+                    logger.warning(
+                        "%s Errore attacker intel (non bloccante): %s",
+                        vprefix, intel_exc,
+                    )
+
             # 4.1.c Smart Troop Replenishment: analisi post-battaglia e
             # rimpiazzo condizionato delle perdite (target - attuali - coda)
             # Lock temporaneo (spec 4.1): durante l'emergenza difesa il
@@ -4423,7 +4475,12 @@ async def monitor_all_villages(
                     if vcfg_feed is not None and vcfg_feed.market_slot
                     else (market.slot_id if market is not None else 0)
                 )
-                surplus = feeder_surplus(state)
+                surplus = feeder_surplus(
+                    state,
+                    resource_keep=float(
+                        getattr(vcfg_feed, "resource_keep", 0) or 0
+                    ),
+                )
                 _pl = _module_pause_left(
                     settings,
                     str(village.village_id or village.name or "0"),
@@ -4693,25 +4750,43 @@ async def monitor_all_villages(
                             )
 
             # 4.4 Feeder Role Push: un villaggio con role == "feeder" e
-            # target_village valorizzato alimenta costantemente il
-            # villaggio bersaglio appena supera la soglia di riserva
-            # (keep_ratio), cappando il carico allo spazio libero reale
-            # del destinatario (peer_villages) per evitare overflow.
+            # target_villages (o target_village singolo, back-compat)
+            # alimenta i villaggi bersaglio appena supera la soglia di
+            # riserva (keep_ratio). Ogni carico e' cappato allo spazio
+            # libero reale del destinatario (peer_villages) per evitare
+            # overflow; l'ordine della lista e' la priorita' — il
+            # surplus residuo scorre sui destinatari successivi.
             vcfg_push = settings.village_config_for(village.name, target_vid)
-            push_target = (
-                str(vcfg_push.target_village or "").strip()
-                if (
-                    vcfg_push is not None
-                    and str(vcfg_push.role or "").strip().lower() == "feeder"
-                )
-                else ""
-            )
-            push_target_l = push_target.lower()
+            push_targets: list[str] = []
             if (
-                push_target
-                and push_target_l != str(village.name or "").strip().lower()
-                and push_target != str(village.village_id or "")
+                vcfg_push is not None
+                and str(vcfg_push.role or "").strip().lower() == "feeder"
             ):
+                _raw_push = [
+                    str(t or "").strip()
+                    for t in (
+                        getattr(vcfg_push, "target_villages", None) or []
+                    )
+                ]
+                if not _raw_push:
+                    _single = str(vcfg_push.target_village or "").strip()
+                    if _single:
+                        _raw_push = [_single]
+                _self_l = str(village.name or "").strip().lower()
+                _self_id = str(village.village_id or "")
+                _seen_push: set[str] = set()
+                for _t in _raw_push:
+                    _tl = _t.lower()
+                    if (
+                        not _t
+                        or _tl in _seen_push
+                        or _tl == _self_l
+                        or _t == _self_id
+                    ):
+                        continue
+                    _seen_push.add(_tl)
+                    push_targets.append(_t)
+            if push_targets:
                 _pl = _module_pause_left(
                     settings,
                     str(village.village_id or village.name or "0"),
@@ -4739,61 +4814,76 @@ async def monitor_all_villages(
                             else 0
                         )
                     )
-                    p_surplus = feeder_surplus(
+                    # Pool residuo di surplus: ogni invio riuscito scala
+                    # il carico — i destinatari successivi nella lista
+                    # (ordine = priorita') ricevono solo cio' che resta.
+                    p_pool = feeder_surplus(
                         state,
                         keep_ratio=FEEDER_KEEP_RATIO,
                         crop_keep_ratio=FEEDER_CROP_KEEP_RATIO,
-                    )
-                    # Surplus calcolato prima del capping al destinatario:
-                    # serve a distinguere "niente da spedire" (stato
-                    # benigno, nessuna pausa) da "destinatario senza
-                    # spazio libero per questo surplus" (cooldown).
-                    p_had_surplus = bool(p_surplus)
-                    # Destinatario per nome o newdid: le coordinate del
-                    # payload si leggono SOLO dal suo record, mai dal
-                    # villaggio mittente.
-                    t_village = next(
-                        (
-                            v for v in villages
-                            if v.name == push_target
-                            or str(v.village_id) == push_target
+                        resource_keep=float(
+                            getattr(vcfg_push, "resource_keep", 0) or 0
                         ),
-                        None,
                     )
-                    t_name = (
-                        str(t_village.name)
-                        if t_village is not None and t_village.name
-                        else push_target
-                    )
-                    t_cfg = settings.village_config_for(
-                        t_name,
-                        t_village.village_id
-                        if t_village is not None
-                        else 0,
-                    )
-                    target_requested = getattr(
-                        t_cfg, "feed_requested_resources", None
-                    )
-                    if target_requested is not None:
-                        p_surplus = _filter_feed_surplus_by_target_request(
-                            p_surplus,
-                            target_requested,
-                        )
-                    p_had_surplus = bool(p_surplus)
-                    t_res = (
-                        state.peer_villages.get(t_name)
-                        or state.peer_villages.get(push_target)
-                        or next(
+                    p_had_surplus = bool(p_pool)
+                    p_sent: list[str] = []
+                    p_rejected: list[str] = []  # pieni / senza spazio per la risorsa
+                    p_nores: list[str] = []     # filtro risorse -> niente spedibile
+                    p_nocoords: list[str] = []
+                    p_blocked = False
+
+                    for push_target in push_targets:
+                        push_target_l = push_target.lower()
+                        if p_blocked or not p_pool or not push_mslot:
+                            break
+                        # Destinatario per nome o newdid: le coordinate
+                        # del payload si leggono SOLO dal suo record, mai
+                        # dal villaggio mittente.
+                        t_village = next(
                             (
-                                res
-                                for n, res in state.peer_villages.items()
-                                if n.strip().lower() == push_target_l
+                                v for v in villages
+                                if v.name == push_target
+                                or str(v.village_id) == push_target
                             ),
                             None,
                         )
-                    )
-                    p_skip_logged = False
-                    if p_surplus:
+                        t_name = (
+                            str(t_village.name)
+                            if t_village is not None and t_village.name
+                            else push_target
+                        )
+                        t_cfg = settings.village_config_for(
+                            t_name,
+                            t_village.village_id
+                            if t_village is not None
+                            else 0,
+                        )
+                        target_requested = getattr(
+                            t_cfg, "feed_requested_resources", None
+                        )
+                        p_surplus = dict(p_pool)
+                        if target_requested is not None:
+                            p_surplus = (
+                                _filter_feed_surplus_by_target_request(
+                                    p_surplus,
+                                    target_requested,
+                                )
+                            )
+                        if not p_surplus:
+                            p_nores.append(t_name)
+                            continue
+                        t_res = (
+                            state.peer_villages.get(t_name)
+                            or state.peer_villages.get(push_target)
+                            or next(
+                                (
+                                    res
+                                    for n, res in state.peer_villages.items()
+                                    if n.strip().lower() == push_target_l
+                                ),
+                                None,
+                            )
+                        )
                         # Capping allo spazio libero del destinatario con
                         # margine di sicurezza: mai oltre l'85% della sua
                         # capienza massima per risorsa, al netto dei
@@ -4821,27 +4911,15 @@ async def monitor_all_villages(
                             logger.info(
                                 "%s Feeder push: %s", vprefix, p_note
                             )
-                        if sum(p_free.values()) < FEED_TARGET_MIN_FREE:
-                            # Destinatario quasi pieno: salto l'invio per
-                            # evitare viaggi a vuoto o sprechi. SKIPPED
-                            # mette in pausa FEEDER_PUSH (cooldown).
-                            p_surplus = {}
-                            p_skip_logged = True
-                            _record_decision(
-                                settings,
-                                state=state, village=village,
-                                module="expansion",
-                                decision="FEEDER_PUSH",
-                                outcome=DECISION_OUTCOME_SKIPPED,
-                                reason=(
-                                    f"Invio surplus a '{t_name}' saltato: "
-                                    "destinatario quasi pieno (meno di "
-                                    f"{FEED_TARGET_MIN_FREE} risorse di "
-                                    "spazio libero)."
-                                ),
-                                context={"target": t_name},
-                            )
-                    if p_surplus and push_mslot:
+                        if (
+                            not p_surplus
+                            or sum(p_free.values()) < FEED_TARGET_MIN_FREE
+                        ):
+                            # Destinatario quasi pieno o senza spazio per
+                            # queste risorse: si passa al prossimo in
+                            # lista invece di saltare il ciclo intero.
+                            p_rejected.append(t_name)
+                            continue
                         p_params: dict = {
                             "market_slot": push_mslot,
                             "target_village": t_name,
@@ -4876,88 +4954,109 @@ async def monitor_all_villages(
                                     p_params["target_x"] = t_cfg.x
                                     p_params["target_y"] = t_cfg.y
                         if "target_x" not in p_params:
-                            _record_decision(
-                                settings,
-                                state=state, village=village,
-                                module="expansion",
-                                decision="FEEDER_PUSH",
-                                outcome=DECISION_OUTCOME_SKIPPED,
-                                reason=(
-                                    f"Invio surplus a '{t_name}' saltato: "
-                                    "coordinate del destinatario non note."
-                                ),
-                                context={"target": t_name},
-                            )
+                            p_nocoords.append(t_name)
+                            continue
+                        push_action = Action(
+                            type=ActionType.SEND_RESOURCES,
+                            params=p_params,
+                            reason=(
+                                f"Feeder '{village.name}' -> "
+                                f"'{t_name}': invio surplus "
+                                f"{p_surplus}"
+                            ),
+                        )
+                        push_res = await executor.execute(
+                            push_action, village_id=target_vid
+                        )
+                        logger.info(
+                            "%s Feeder push: %s -> '%s' (%s)",
+                            vprefix, p_surplus, t_name,
+                            push_res.message,
+                        )
+                        # BLOCKED (es. nessun mercante disponibile)
+                        # mette in pausa FEEDER_PUSH via decision log.
+                        _record_decision(
+                            settings,
+                            state=state, village=village,
+                            module="expansion",
+                            decision="FEEDER_PUSH",
+                            outcome=(
+                                DECISION_OUTCOME_EXECUTED
+                                if push_res.success
+                                else DECISION_OUTCOME_BLOCKED
+                            ),
+                            reason=(
+                                f"Feeder '{village.name}' -> "
+                                f"'{t_name}': invio surplus "
+                                f"{p_surplus}: {push_res.message}"
+                            ),
+                            context={
+                                "resources": dict(p_surplus),
+                                "target": t_name,
+                            },
+                        )
+                        if push_res.success:
+                            p_sent.append(t_name)
+                            for _rk, _rv in p_surplus.items():
+                                p_pool[_rk] = max(
+                                    0,
+                                    int(p_pool.get(_rk, 0) or 0)
+                                    - int(_rv or 0),
+                                )
+                            p_pool = {
+                                k: v for k, v in p_pool.items() if v > 0
+                            }
                         else:
-                            push_action = Action(
-                                type=ActionType.SEND_RESOURCES,
-                                params=p_params,
-                                reason=(
-                                    f"Feeder '{village.name}' -> "
-                                    f"'{t_name}': invio surplus "
-                                    f"{p_surplus}"
-                                ),
-                            )
-                            push_res = await executor.execute(
-                                push_action, village_id=target_vid
-                            )
-                            logger.info(
-                                "%s Feeder push: %s -> '%s' (%s)",
-                                vprefix, p_surplus, t_name,
-                                push_res.message,
-                            )
-                            # BLOCKED (es. nessun mercante disponibile)
-                            # mette in pausa FEEDER_PUSH via decision log.
-                            _record_decision(
-                                settings,
-                                state=state, village=village,
-                                module="expansion",
-                                decision="FEEDER_PUSH",
-                                outcome=(
-                                    DECISION_OUTCOME_EXECUTED
-                                    if push_res.success
-                                    else DECISION_OUTCOME_BLOCKED
-                                ),
-                                reason=(
-                                    f"Feeder '{village.name}' -> "
-                                    f"'{t_name}': invio surplus "
-                                    f"{p_surplus}: {push_res.message}"
-                                ),
-                                context={
-                                    "resources": dict(p_surplus),
-                                    "target": t_name,
-                                },
-                            )
-                    elif not p_skip_logged:
+                            # Mercanti esauriti o fallimento: i target
+                            # successivi fallirebbero allo stesso modo.
+                            p_blocked = True
+
+                    if p_rejected or p_nores or p_nocoords:
+                        logger.info(
+                            "%s Feeder push: destinatari saltati — "
+                            "senza spazio %s, filtro risorse %s, "
+                            "coordinate ignote %s",
+                            vprefix, p_rejected, p_nores, p_nocoords,
+                        )
+
+                    # Decisione aggregata di fine wave: identica semantica
+                    # del singolo target (SKIPPED -> cooldown del modulo,
+                    # IDLE -> rivalutato a ogni ciclo senza pausa).
+                    if not p_sent and not p_blocked:
                         if not push_mslot:
                             # Strutturale: senza mercato il push non puo'
-                            # partire — SKIPPED sotto FEEDER_PUSH applica
-                            # il cooldown standard anti-rilevamento.
+                            # partire — SKIPPED applica il cooldown
+                            # standard anti-rilevamento.
                             _push_dec = "FEEDER_PUSH"
                             _push_reason = (
-                                f"Invio surplus a '{t_name}' non "
-                                "partito: mercato assente"
+                                "Invio surplus non partito: "
+                                "mercato assente"
                             )
-                        elif p_had_surplus:
-                            # Il surplus c'era ma il destinatario non ha
-                            # spazio libero per quelle risorse: cooldown
-                            # come 'destinatario quasi pieno'.
+                        elif p_rejected:
                             _push_dec = "FEEDER_PUSH"
                             _push_reason = (
-                                f"Invio surplus a '{t_name}' saltato: "
-                                "destinatario senza spazio libero per "
-                                "il surplus disponibile."
+                                "Invio surplus saltato: destinatari "
+                                "quasi pieni o senza spazio libero "
+                                "per il surplus disponibile "
+                                f"({', '.join(p_rejected)})."
+                            )
+                        elif p_nocoords:
+                            _push_dec = "FEEDER_PUSH"
+                            _push_reason = (
+                                "Invio surplus saltato: coordinate "
+                                "del destinatario non note "
+                                f"({', '.join(p_nocoords)})."
                             )
                         else:
                             # Stato benigno: il villaggio non ha ancora
-                            # accumulato oltre la riserva. Decisione
-                            # esente da pausa: rivaluto a ogni ciclo
-                            # senza churn SKIPPED -> pausa -> retry.
+                            # accumulato oltre la riserva, o il filtro
+                            # risorse ha svuotato il carico per ogni
+                            # destinatario. Esente da pausa.
                             _push_dec = "FEEDER_PUSH_IDLE"
                             _push_reason = (
-                                f"Invio surplus a '{t_name}' non "
-                                "partito: nessun surplus oltre la "
-                                "riserva keep_ratio."
+                                "Invio surplus non partito: nessun "
+                                "surplus oltre la riserva keep_ratio "
+                                "spedibile ai destinatari."
                             )
                         _record_decision(
                             settings,
@@ -4966,7 +5065,13 @@ async def monitor_all_villages(
                             decision=_push_dec,
                             outcome=DECISION_OUTCOME_SKIPPED,
                             reason=_push_reason,
-                            context={"target": t_name},
+                            context={
+                                "targets": list(push_targets),
+                                "rejected": p_rejected,
+                                "filtered_empty": p_nores,
+                                "no_coords": p_nocoords,
+                                "had_surplus": p_had_surplus,
+                            },
                         )
 
             # 5. Pausa umana tra un villaggio e l'altro
@@ -5215,6 +5320,10 @@ async def run_single_account_loop(
                     _war_stores[settings.account_id] = WarStore(
                         settings.account_id
                     )
+                if settings.account_id not in _intel_stores:
+                    _intel_stores[settings.account_id] = AttackerIntelStore(
+                        settings.account_id
+                    )
                 await monitor_all_villages(
                     browser=browser,
                     observer=observer,
@@ -5230,6 +5339,7 @@ async def run_single_account_loop(
                     defense_mgr=_defense_managers[settings.account_id],
                     replenish_mgr=_replenish_managers[settings.account_id],
                     war_store=_war_stores[settings.account_id],
+                    intel=_intel_stores[settings.account_id],
                 )
 
                 # Reset del conteggio errori e ripristino al completamento con successo

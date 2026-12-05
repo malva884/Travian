@@ -1463,15 +1463,47 @@ if page == "Villaggi":
                             help="Determina la logica autonoma di sviluppo del villaggio (VillageBrain).",
                         )
                     with r_col2:
-                        cur_target = old_cfg.target_village if old_cfg.target_village in target_options else "(Nessuno)"
-                        new_target = st.selectbox(
-                            f"Villaggio Target Spedizione (per Feeder):",
-                            target_options,
-                            index=target_options.index(cur_target) if cur_target in target_options else 0,
-                            key=f"target_{cur_acc.account_id}_{vkey}",
-                            help="Se il ruolo è 'feeder', il surplus di risorse viene inviato periodicamente a questo villaggio.",
+                        _tgt_opts = [
+                            o for o in target_options if o != "(Nessuno)"
+                        ]
+                        _cur_targets = [
+                            t
+                            for t in (
+                                list(
+                                    getattr(
+                                        old_cfg, "target_villages", None
+                                    )
+                                    or []
+                                )
+                                or (
+                                    [old_cfg.target_village]
+                                    if old_cfg.target_village
+                                    else []
+                                )
+                            )
+                            if t in _tgt_opts
+                        ]
+                        # Key diversa dal vecchio selectbox 'target_*':
+                        # la session_state contiene ancora il valore
+                        # scalare e Streamlit resetterebbe il
+                        # multiselect al default a ogni rerun.
+                        new_targets = st.multiselect(
+                            f"Villaggi Target Spedizione (per Feeder):",
+                            _tgt_opts,
+                            default=_cur_targets,
+                            key=f"mtargets_{cur_acc.account_id}_{vkey}",
+                            help=(
+                                "Se il ruolo è 'feeder', il surplus di "
+                                "risorse viene inviato periodicamente a "
+                                "questi villaggi (ordine lista = "
+                                "priorità: il residuo scorre sui "
+                                "successivi)."
+                            ),
                         )
-                        assigned_target = "" if new_target == "(Nessuno)" else new_target
+                        assigned_targets = list(new_targets)
+                        assigned_target = (
+                            assigned_targets[0] if assigned_targets else ""
+                        )
 
                     st.divider()
 
@@ -2225,6 +2257,7 @@ if page == "Villaggi":
                         name=vname,
                         role=new_role,
                         target_village=assigned_target,
+                        target_villages=list(assigned_targets),
                         allowed_units=parsed_units,
                         priority_units=list(parsed_units),
                         building_focus=parsed_focus,

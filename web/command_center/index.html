@@ -775,10 +775,8 @@
               </select>
             </div>
             <div>
-              <label class="block text-[10px] uppercase text-slate-400 mb-1">Villaggio Target Spedizione (per Feeder)</label>
-              <select id="brain-feeder-select" onchange="saveMicroBrainConfig()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100">
-                <option value="none">(Nessuno)</option>
-              </select>
+              <label class="block text-[10px] uppercase text-slate-400 mb-1">Villaggi Target Spedizione (per Feeder — ordine elenco = priorità)</label>
+              <div id="brain-feeder-select" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 space-y-1 max-h-28 overflow-y-auto"></div>
             </div>
           </div>
 
@@ -926,8 +924,8 @@
                 </div>
               </div>
               <div>
-                <label class="block text-[10px] uppercase text-slate-400 mb-1">Riserva risorse (keep)</label>
-                <input id="vset-keep" type="number" min="0" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200">
+                <label class="block text-[10px] uppercase text-slate-400 mb-1" title="Riserva per risorsa: 0-1 = % della capienza (es. 0.25 = 25%), >=1 = quantità assoluta, 0 = default 55%/25%">Riserva risorse (keep — 0–1 = %)</label>
+                <input id="vset-keep" type="number" min="0" step="any" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200">
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1015,6 +1013,47 @@
           </p>
           <div class="inline-block px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[11px]">
             ✓ Nessun falso positivo negli ultimi 42 cicli
+          </div>
+        </div>
+      </div>
+
+      <!-- ATTACKER INTELLIGENCE — analisi agente sui report difensivi -->
+      <div class="panel-card rounded-2xl p-4 space-y-3 font-mono">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs uppercase tracking-wider text-cyan-400 font-bold">Attacker Intelligence — profili nemici dai report difensivi</h2>
+          <span id="intel-scanned" class="text-[10px] text-slate-500">GET /api/intel</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-[11px]">
+            <thead>
+              <tr class="text-left text-[10px] uppercase text-slate-500 border-b border-slate-800">
+                <th class="py-1.5 pr-3">Attaccante</th>
+                <th class="py-1.5 pr-3">Origine</th>
+                <th class="py-1.5 pr-3">Stile</th>
+                <th class="py-1.5 pr-3">Minaccia</th>
+                <th class="py-1.5 pr-3">Battaglie</th>
+                <th class="py-1.5 pr-3">Avvistamenti</th>
+                <th class="py-1.5">Ultima attività</th>
+              </tr>
+            </thead>
+            <tbody id="intel-profiles-body" class="divide-y divide-slate-800/70 text-slate-200">
+              <tr><td colspan="7" class="py-3 text-slate-500">nessun profilo attaccante registrato</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 font-mono">
+        <div class="panel-card rounded-2xl p-4 space-y-2">
+          <h3 class="text-xs uppercase tracking-wider text-amber-400 font-bold">Piano difensivo attivo</h3>
+          <div id="intel-defense-plan" class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 h-[220px] overflow-y-auto space-y-1.5 text-[11px]">
+            <div class="text-slate-500">in attesa di /api/intel…</div>
+          </div>
+        </div>
+        <div class="panel-card rounded-2xl p-4 space-y-2">
+          <h3 class="text-xs uppercase tracking-wider text-red-400 font-bold">Decisioni difesa (audit)</h3>
+          <div id="intel-audit-feed" class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 h-[220px] overflow-y-auto space-y-1.5 text-[11px]">
+            <div class="text-slate-500">in attesa di /api/intel…</div>
           </div>
         </div>
       </div>
@@ -1775,6 +1814,7 @@
     const EMBEDDED_STATE = window.__EMBEDDED_STATE__ || null;
     const EMBEDDED_ALL_STATES = window.__EMBEDDED_ALL_STATES__ || {};
     const EMBEDDED_ACCOUNTS = window.__EMBEDDED_ACCOUNTS__ || [];
+    const SERVER_ACCOUNTS = [];
     const EMBEDDED_CONFIGS = window.__EMBEDDED_CONFIGS__ || {};
     const POLL_MS = 4000;
 
@@ -1887,9 +1927,15 @@
         const patch = {
           ...(configPayload.extra || {}),
           role: configPayload.role,
+          target_villages:
+            Array.isArray(configPayload.feeder_targets)
+              ? configPayload.feeder_targets
+              : (configPayload.feeder_target && configPayload.feeder_target !== 'none'
+                  ? [configPayload.feeder_target] : []),
           target_village:
-            !configPayload.feeder_target || configPayload.feeder_target === 'none'
-              ? '' : configPayload.feeder_target,
+            (Array.isArray(configPayload.feeder_targets) && configPayload.feeder_targets[0])
+            || (configPayload.feeder_target && configPayload.feeder_target !== 'none'
+                ? configPayload.feeder_target : ''),
           allowed_units: troops,
           priority_units: troops,
           building_queue_plan: plan,
@@ -2523,14 +2569,23 @@
           ${icon} ${esc(v.name)} (${v.x ?? '—'}|${v.y ?? '—'}) [${esc(v.role || 'standard')}]
         </button>`;
       }).join('');
-      // feeder target select: tutti i villaggi tranne quello attivo
+      // feeder target: checkbox per tutti i villaggi tranne l'attivo
       const fs = document.getElementById('brain-feeder-select');
       if (fs) {
-        const cur = fs.value;
-        fs.innerHTML = '<option value="none">(Nessuno)</option>' +
+        const sel = new Set(
+          Array.from(fs.querySelectorAll('input[type="checkbox"]:checked'))
+            .map(i => i.value)
+        );
+        fs.innerHTML =
           list.filter(v => v.name !== appState.activeVillage)
-            .map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${v.x ?? '—'}|${v.y ?? '—'})</option>`).join('');
-        if ([...fs.options].some(o => o.value === cur)) fs.value = cur;
+            .map(v => {
+              const nm = esc(v.name);
+              const chk = sel.has(v.name) ? ' checked' : '';
+              return `<label class="flex items-center gap-2 cursor-pointer hover:text-white">` +
+                `<input type="checkbox" value="${nm}"${chk} ` +
+                `onchange="saveMicroBrainConfig()" class="w-3.5 h-3.5 accent-cyan-400"> ` +
+                `${nm} (${v.x ?? '—'}|${v.y ?? '—'})</label>`;
+            }).join('');
       }
     }
 
@@ -2618,7 +2673,16 @@
       const roleSel = document.getElementById('brain-role-select');
       if (roleSel && cfg.role) roleSel.value = cfg.role;
       const fs = document.getElementById('brain-feeder-select');
-      if (fs) fs.value = cfg.target_village || 'none';
+      if (fs) {
+        const sel = new Set(
+          (Array.isArray(cfg.target_villages) && cfg.target_villages.length)
+            ? cfg.target_villages
+            : (cfg.target_village ? [cfg.target_village] : [])
+        );
+        fs.querySelectorAll('input[type="checkbox"]').forEach(i => {
+          i.checked = sel.has(i.value);
+        });
+      }
       appState.allowedTroops = Array.isArray(cfg.allowed_units)
         ? [...cfg.allowed_units] : [];
       appState.priorityQueue = (cfg.building_queue_plan || cfg.building_focus || [])
@@ -3619,7 +3683,11 @@
       });
       window.TravianOpsAPI.saveVillageConfig(appState.activeVillage, {
         role: document.getElementById('brain-role-select').value,
-        feeder_target: document.getElementById('brain-feeder-select').value,
+        feeder_targets: Array.from(
+          document.querySelectorAll(
+            '#brain-feeder-select input[type="checkbox"]:checked'
+          )
+        ).map(i => i.value),
         manual_focus: appState.manualFocus,
         priority_queue: appState.priorityQueue,
         allowed_troops: appState.allowedTroops,
@@ -3639,7 +3707,11 @@
     function saveMicroBrainConfig(extra) {
       window.TravianOpsAPI.saveVillageConfig(appState.activeVillage, {
         role: document.getElementById('brain-role-select').value,
-        feeder_target: document.getElementById('brain-feeder-select').value,
+        feeder_targets: Array.from(
+          document.querySelectorAll(
+            '#brain-feeder-select input[type="checkbox"]:checked'
+          )
+        ).map(i => i.value),
         manual_focus: appState.manualFocus,
         priority_queue: appState.priorityQueue,
         allowed_troops: appState.allowedTroops,
@@ -3756,6 +3828,133 @@
         const pr = document.getElementById('war-peak-res');
         if (pr) pr.textContent = `${fmtNum(peak)} unità`;
       }
+      loadIntel();
+    }
+
+    // Attacker Intelligence: profili nemici + piano difesa + audit
+    let _intelLastFetch = 0;
+    async function loadIntel(force) {
+      const now = Date.now();
+      if (!force && now - _intelLastFetch < 30000) return;
+      _intelLastFetch = now;
+      const acc = appState.activeAccount;
+      let data = null;
+      try {
+        const res = await fetch(
+          `${window.TravianOpsAPI.baseUrl}/api/intel?account=${encodeURIComponent(acc)}`);
+        if (res.ok) data = await res.json();
+      } catch (_) { /* endpoint non raggiungibile */ }
+      if (!data) return;
+      renderIntelProfiles(data.profiles || [], data.scanned_ts);
+      renderIntelDefensePlan(data.defense || {});
+      renderIntelAudit(data.events || []);
+    }
+
+    function _intelThreatBadge(level) {
+      const map = {
+        high: 'bg-red-500/15 text-red-400 border-red-500/40',
+        medium: 'bg-amber-500/15 text-amber-400 border-amber-500/40',
+        low: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40',
+      };
+      const cls = map[level] || 'bg-slate-800 text-slate-400 border-slate-700';
+      return `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${cls}">${esc(level || '?')}</span>`;
+    }
+
+    function _intelStyleLabel(style) {
+      const map = {
+        scout: ['Ricognizione', 'text-sky-300'],
+        fake: ['Fake', 'text-slate-400'],
+        raid: ['Raid', 'text-amber-300'],
+        siege: ['Assedio', 'text-red-300'],
+        chiefing: ['Chiefing', 'text-red-400'],
+      };
+      const [lbl, cls] = map[style] || ['?', 'text-slate-400'];
+      return `<span class="${cls} font-bold">${esc(lbl)}</span>`;
+    }
+
+    function renderIntelProfiles(profiles, scannedTs) {
+      const body = document.getElementById('intel-profiles-body');
+      if (!body) return;
+      const tag = document.getElementById('intel-scanned');
+      if (tag && scannedTs) {
+        const age = Math.max(0, Date.now() / 1000 - scannedTs);
+        tag.textContent = `ultima scansione report: ${_fmtSessionAge(Math.floor(age))}`;
+      }
+      if (!profiles.length) {
+        body.innerHTML = '<tr><td colspan="7" class="py-3 text-slate-500">nessun profilo attaccante registrato — l\'agente li costruisce dai report difensivi (berichte.php)</td></tr>';
+        return;
+      }
+      body.innerHTML = profiles.map(p => {
+        const origin = (p.x !== null && p.x !== undefined)
+          ? `(${p.x}|${p.y})` : '—';
+        const age = p.last_seen ? _fmtSessionAge(Math.floor(Math.max(0, Date.now() / 1000 - p.last_seen))) : '—';
+        return `<tr>
+          <td class="py-1.5 pr-3 text-slate-100 font-bold">${esc(p.name || p.key)}</td>
+          <td class="py-1.5 pr-3 text-cyan-300">${esc(origin)}</td>
+          <td class="py-1.5 pr-3">${_intelStyleLabel(p.style)}</td>
+          <td class="py-1.5 pr-3">${_intelThreatBadge(p.threat_level)}</td>
+          <td class="py-1.5 pr-3 tabular-nums">${p.attacks || 0}</td>
+          <td class="py-1.5 pr-3 tabular-nums">${p.sightings || 0}</td>
+          <td class="py-1.5 text-slate-400">${age}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function renderIntelDefensePlan(def) {
+      const box = document.getElementById('intel-defense-plan');
+      if (!box) return;
+      const rows = [];
+      (def.threats || []).forEach(t => {
+        const eta = Math.floor((t.seconds_to_impact || 0) / 60);
+        rows.push(`<div class="text-red-300">⚠ ${esc(t.name)}: ${t.count} attacco/i — impatto tra ~${eta}min</div>`);
+      });
+      (def.dodges || []).forEach(d => {
+        const when = d.sent ? 'eseguita' : `prevista ${new Date(d.dodge_at_ts * 1000).toLocaleTimeString()}`;
+        const dest = (d.dest_x !== null && d.dest_x !== undefined) ? ` → (${d.dest_x}|${d.dest_y})` : '';
+        rows.push(`<div class="text-amber-300">↪ Fuga ${esc(d.home_name)} ${when}${esc(dest)}</div>`);
+      });
+      (def.reinforces || []).forEach(r => {
+        const tgt = r.target_x !== null && r.target_x !== undefined
+          ? `${esc(r.target_name)} (${r.target_x}|${r.target_y})` : esc(r.target_name);
+        rows.push(`<div class="text-emerald-300">🛡 Rinforzo ${esc(r.donor_name)} → ${tgt}</div>`);
+      });
+      (def.recalls || []).forEach(r => {
+        rows.push(`<div class="text-sky-300">↩ Rientro truppe su ${esc(r.home_name)} alle ${new Date(r.recall_at_ts * 1000).toLocaleTimeString()}</div>`);
+      });
+      // Wave Planner: decisione per ondata (advisory/auto)
+      const plans = def.wave_plans || {};
+      Object.keys(plans).forEach(vid => {
+        const wp = plans[vid] || {};
+        const waves = wp.waves || [];
+        if (!waves.length) return;
+        rows.push(`<div class="text-slate-400 font-bold mt-1">⌖ Wave planner [${esc(wp.mode || '?')}]</div>`);
+        waves.forEach(w => {
+          const eta = Math.floor((w.seconds_to_impact || 0) / 60);
+          const cls = { dodge: 'text-red-300', snipe: 'text-amber-300', stand: 'text-emerald-300', monitor: 'text-sky-300' }[w.action] || 'text-slate-400';
+          rows.push(`<div class="${cls}">　W${(w.seq ?? 0) + 1} ${esc(w.action)} (${esc(w.style)}) — impatto ~${eta}min · ${esc(w.reason || '')}</div>`);
+        });
+      });
+      box.innerHTML = rows.length
+        ? rows.join('')
+        : '<div class="text-slate-500">nessuna contromisura attiva: perimetro sicuro</div>';
+    }
+
+    function renderIntelAudit(events) {
+      const box = document.getElementById('intel-audit-feed');
+      if (!box) return;
+      if (!events.length) {
+        box.innerHTML = '<div class="text-slate-500">nessun evento difesa registrato</div>';
+        return;
+      }
+      box.innerHTML = events.map(ev => `
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <span class="text-slate-500">${esc(ev.time || '')}</span>
+            <span class="text-cyan-300 font-bold">[${esc(ev.decision || '')}]</span>
+            <span class="text-slate-200">${esc(ev.reason || '')}</span>
+          </div>
+          <span class="px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${ev.outcome === 'EXECUTED' ? 'bg-emerald-500/15 text-emerald-400' : ev.outcome === 'BLOCKED' ? 'bg-red-500/15 text-red-400' : 'bg-slate-800 text-slate-400'}">${esc(ev.outcome || '')}</span>
+        </div>`).join('');
     }
 
     function evadeResourcesToMarket() {
@@ -4556,25 +4755,50 @@
         : acc === 'server_11' ? 'https://ts11.x1.it.travian.com' : acc;
     }
 
-    function hydrateAccountSelect() {
+    async function hydrateAccountSelect() {
       const sel = document.getElementById('global-account-select');
       if (!sel) return;
-      if (EMBEDDED_ACCOUNTS.length) {
+      let list = EMBEDDED_ACCOUNTS;
+      if (!list.length) {
+        // Modalita' server: le opzioni hardcoded nel markup sono solo
+        // placeholder demo — popolo dal backend (/api/accounts).
+        try {
+          const res = await fetch(
+            `${window.TravianOpsAPI.baseUrl}/api/accounts`
+          );
+          const data = res.ok ? await res.json() : null;
+          const accs = (data && data.accounts) || [];
+          SERVER_ACCOUNTS.length = 0;
+          accs.forEach(a => {
+            if (a && a.account_id)
+              SERVER_ACCOUNTS.push({
+                id: a.account_id, url: a.server_url || '',
+              });
+          });
+          list = SERVER_ACCOUNTS;
+        } catch (_) { /* offline: mantiene le opzioni esistenti */ }
+      }
+      if (list.length) {
         // Priorita' all'ultimo account scelto (persistito): un reload
         // dell'iframe non deve cambiare l'account in configurazione.
         let saved = null;
         try { saved = localStorage.getItem('t_ops.account'); } catch (_) {}
-        const cur = (saved && EMBEDDED_ACCOUNTS.some(a => a.id === saved))
+        const cur = (saved && list.some(a => a.id === saved))
           ? saved : appState.activeAccount;
-        sel.innerHTML = EMBEDDED_ACCOUNTS
+        sel.innerHTML = list
           .map(a => `<option value="${esc(a.id)}">${esc(a.id)}</option>`)
           .join('');
-        sel.value = EMBEDDED_ACCOUNTS.some(a => a.id === cur)
-          ? cur : EMBEDDED_ACCOUNTS[0].id;
-        appState.activeAccount = sel.value;
+        sel.value = list.some(a => a.id === cur)
+          ? cur : list[0].id;
+        if (appState.activeAccount !== sel.value)
+          changeActiveAccount(sel.value);
+        else
+          appState.activeAccount = sel.value;
       }
       const urlEl = document.getElementById('global-account-url');
       if (urlEl) urlEl.textContent = accountUrlFor(appState.activeAccount);
+      const cl = document.getElementById('controllo-account-label');
+      if (cl) cl.textContent = `Account: ${appState.activeAccount}`;
     }
 
     function changeActiveAccount(acc) {

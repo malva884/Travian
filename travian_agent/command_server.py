@@ -823,6 +823,111 @@ def _handle_cropper_patch(body: dict) -> tuple[dict, int]:
     return {"status": "saved", "op": op, "candidate_id": cid}, 200
 
 
+# ---------------------------------------------------------------------------
+# Attacker Intelligence (profili nemici dai report difensivi + piano difesa)
+# ---------------------------------------------------------------------------
+def _intel_payload(account_id: str) -> dict:
+    """GET /api/intel — vista unica dell'analisi anti-attacco dell'agente.
+
+    Sezioni:
+    - ``profiles``: profili attaccanti persistenti (stile, minaccia,
+      battaglie, avvistamenti, istogramma orario impatti);
+    - ``defense``: piano difensivo attivo — minacce registrate, fughe
+      programmate (dodge), rientri e rinforzi in corso;
+    - ``events``: ultimi eventi del Decision Audit Log del modulo
+      difesa (ATTACK_DETECTED, THREAT_DOWNGRADED, KNOWN_HOSTILE, ...).
+    """
+    from . import db
+    from .attacker_intel import AttackerIntelStore
+    from .defense import DefenseManager
+
+    now = time.time()
+    out: dict = {
+        "profiles": [],
+        "defense": {
+            "threats": [], "dodges": [], "recalls": [], "reinforces": [],
+        },
+        "events": [],
+        "scanned_ts": 0.0,
+        "scan_diag": {},
+    }
+    if not account_id:
+        return out
+
+    try:
+        store = AttackerIntelStore(account_id)
+        profiles = store.summaries()
+        profiles.sort(key=lambda p: float(p.get("last_seen") or 0.0), reverse=True)
+        out["profiles"] = profiles
+        out["scanned_ts"] = float(store.reports_scanned_ts or 0.0)
+        out["scan_diag"] = dict(store.last_scan_diag or {})
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        dm = DefenseManager(account_id)
+        out["defense"]["wave_plans"] = dict(dm.wave_plans or {})
+        for vid, t in (dm.active_threats(now) or {}).items():
+            out["defense"]["threats"].append(
+                {
+                    "village_id": str(vid),
+                    "name": str(t.get("name") or ""),
+                    "x": t.get("x"),
+                    "y": t.get("y"),
+                    "arrival_ts": float(t.get("arrival_ts") or 0.0),
+                    "seconds_to_impact": max(
+                        0, int(float(t.get("arrival_ts") or 0.0) - now)
+                    ),
+                    "count": int(t.get("count") or 0),
+                }
+            )
+        for vid, d in (dm.dodges or {}).items():
+            out["defense"]["dodges"].append(
+                {
+                    "village_id": str(vid),
+                    "home_name": str(d.home_name or ""),
+                    "attack_arrival_ts": float(d.attack_arrival_ts or 0.0),
+                    "dodge_at_ts": float(d.dodge_at_ts or 0.0),
+                    "sent": bool(d.sent),
+                    "troops": dict(d.troops or {}),
+                    "dest_x": d.dest_x,
+                    "dest_y": d.dest_y,
+                }
+            )
+        for r in dm.recalls or []:
+            out["defense"]["recalls"].append(
+                {
+                    "host_village_id": int(r.host_village_id or 0),
+                    "home_name": str(r.home_name or ""),
+                    "recall_at_ts": float(r.recall_at_ts or 0.0),
+                    "troops": dict(r.troops or {}),
+                }
+            )
+        for r in dm.reinforce_status(now):
+            out["defense"]["reinforces"].append(
+                {
+                    "donor_name": str(r.donor_name or ""),
+                    "target_name": str(r.target_name or ""),
+                    "target_x": r.target_x,
+                    "target_y": r.target_y,
+                    "attack_arrival_ts": float(r.attack_arrival_ts or 0.0),
+                    "troops": dict(r.troops or {}),
+                }
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        events = db.decision_query(account_id, module="defense", limit=40)
+        for ev in events:
+            ev["time"] = _fmt_ts(ev.get("ts") or 0.0)
+            ev.pop("_rowid", None)
+        out["events"] = events
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _read_snapshot(account_id: str = "") -> tuple[dict | None, int]:
     """Snapshot JSON per l'account richiesto o il piu' recente."""
     path = None
@@ -2003,7 +2108,8 @@ def _strategy_prompt(acc, text: str, snap: dict | None) -> str:
             "building_focus_enabled", "resource_weights",
             "troop_targets", "allowed_units", "priority_units",
             "farm_enabled", "farm_unit", "farm_unit_qty",
-            "target_village", "min_net_crop_threshold", "max_crannies",
+            "target_village", "target_villages",
+            "min_net_crop_threshold", "max_crannies",
             "is_bootstrap", "is_reclaim_source", "defense_enabled",
             "market_slot", "smithy_auto_upgrade",
             "troop_replenishment_preset",
@@ -2263,16 +2369,19 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
     # Helpers risposta
     # ------------------------------------------------------------------
     def _send_json(self, payload: dict, status: int = 200) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header(
-            "Access-Control-Allow-Headers", "Content-Type"
-        )
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header(
+                "Access-Control-Allow-Headers", "Content-Type"
+            )
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
 
     def _send_file(self, path: Path) -> None:
         try:
@@ -2281,12 +2390,15 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "not found"}, status=404)
             return
         ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
 
     # ------------------------------------------------------------------
     # Verbi HTTP
@@ -2348,6 +2460,10 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
         if route == "/api/cropper-candidates":
             account = (parse_qs(parsed.query).get("account") or [""])[0]
             self._send_json(_cropper_candidates_payload(account))
+            return
+        if route == "/api/intel":
+            account = (parse_qs(parsed.query).get("account") or [""])[0]
+            self._send_json(_intel_payload(account))
             return
         if route == "/api/dashboard-state":
             account = (parse_qs(parsed.query).get("account") or [""])[0]
@@ -2503,6 +2619,20 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
         self._send_json(result, status=status)
 
 
+class _SilentThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer che sopprime trace rumorosi su disconnessione improvvisa del browser."""
+
+    def handle_error(self, request, client_address) -> None:
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(
+            exc,
+            (ConnectionResetError, ConnectionAbortedError, BrokenPipeError),
+        ):
+            return
+        super().handle_error(request, client_address)
+
+
 def start_command_server(port: int = COMMAND_PORT) -> bool:
     """Avvia il server in un thread daemon. True se il bind e' riuscito.
 
@@ -2518,7 +2648,7 @@ def start_command_server(port: int = COMMAND_PORT) -> bool:
         # porta 8610 all'esterno. Default 127.0.0.1 per uso locale.
         host = os.getenv("TRAVIAN_API_BIND", "127.0.0.1").strip() or "127.0.0.1"
         try:
-            server = ThreadingHTTPServer(
+            server = _SilentThreadingHTTPServer(
                 (host, port), _CommandCenterHandler
             )
         except OSError as exc:

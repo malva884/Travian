@@ -2547,6 +2547,29 @@ class ActionExecutor:
         send_scope = "[data-tts-sendform='1']"
         village_name_before = await self._active_village_name(page)
 
+        # Azzera TUTTI i campi quantita' del form prima di riempire: il
+        # mercato puo' pre-compilare r1-r4 con i valori dell'invio
+        # precedente, che altrimenti partirebbero insieme al carico
+        # richiesto (es. legno inviato pur non essendo nel payload).
+        # Eseguito prima di nome/coordinate cosi' nessun riferimento
+        # compilato dopo viene toccato.
+        await page.evaluate(_JS_MARKET_QTY_INPUTS + """
+            () => {
+                const scope = document.querySelector('[data-tts-sendform="1"]');
+                if (!scope) return;
+                for (const inp of findQtyInputs()) {
+                    if (!scope.contains(inp)) continue;
+                    if (inp.disabled) continue;
+                    const key = ((inp.name || '') + ' ' + (inp.id || '')).toLowerCase();
+                    if (/coord|^(x|y)\b/.test(key)) continue;
+                    if ((inp.value || '').trim() === '') continue;
+                    inp.value = '';
+                    inp.dispatchEvent(new Event('input', {bubbles: true}));
+                    inp.dispatchEvent(new Event('change', {bubbles: true}));
+                }
+            }
+        """)
+
         # 3. COMPILAZIONE CONTESTUALE: NOME VILLAGGIO TARGET & COORDINATE (X, Y)
         # Compilazione nome villaggio (esclude categoricamente campi di rinomina)
         target_filled = False
@@ -2776,7 +2799,125 @@ class ActionExecutor:
                 f"(mittente '{sender_name}' -> '{target}' ({tx}|{ty})){dump_note}",
             )
 
+        # 4b. VERIFICA READ-BACK: i valori realmente presenti nei campi
+        # quantita' devono coincidere col carico previsto. Il form puo'
+        # contenere quantita' precompilate dal gioco (max sendable, valori
+        # dell'invio precedente) o un selettore puo' aver scritto il campo
+        # sbagliato: in quel caso abortiamo con dump invece di spedire
+        # quantita' errate al destinatario.
+        try:
+            actual_qty = await page.evaluate(_JS_MARKET_QTY_INPUTS + """
+                () => {
+                    const scope = document.querySelector(
+                        '[data-tts-sendform="1"]'
+                    );
+                    if (!scope) return null;
+                    const out = [];
+                    for (const inp of findQtyInputs()) {
+                        if (!scope.contains(inp) || inp.disabled) continue;
+                        const v = parseInt(
+                            String(inp.value || '').replace(/[^0-9]/g, ''),
+                            10
+                        ) || 0;
+                        out.push({
+                            key: ((inp.name || '') + ' ' + (inp.id || ''))
+                                .toLowerCase().trim(),
+                            value: v,
+                        });
+                    }
+                    return out;
+                }
+            """)
+        except Exception:  # noqa: BLE001
+            actual_qty = None
+        if actual_qty is not None:
+            _rtype_keys = {
+                "wood": ("lumber", "wood", "r1", "t1", "m2[1]", "m2_1"),
+                "clay": ("clay", "r2", "t2", "m2[2]", "m2_2"),
+                "iron": ("iron", "r3", "t3", "m2[3]", "m2_3"),
+                "crop": ("crop", "r4", "t4", "m2[4]", "m2_4"),
+            }
+            matched = {r: 0 for r in _rtype_keys}
+            extra_filled = []
+            for item in actual_qty:
+                _k = str((item or {}).get("key") or "")
+                _v = int((item or {}).get("value") or 0)
+                _hit = None
+                for r, keys in _rtype_keys.items():
+                    if any(t in _k.split() for t in keys):
+                        _hit = r
+                        break
+                if _hit:
+                    matched[_hit] += _v
+                elif _v > 0:
+                    extra_filled.append({"key": _k, "value": _v})
+            intended = {
+                r: int(v or 0)
+                for r, v in capped_resources.items()
+                if int(v or 0) > 0
+            }
+            mismatch = any(
+                matched.get(r, 0) != v for r, v in intended.items()
+            ) or bool(extra_filled)
+            if mismatch:
+                dump_note = ""
+                try:
+                    dbg_dir = getattr(self.settings, "debug_dir", None)
+                    if dbg_dir:
+                        dbg_dir.mkdir(parents=True, exist_ok=True)
+                        dump_path = dbg_dir / "market_form_dump.html"
+                        dump_path.write_text(
+                            await page.content(), encoding="utf-8"
+                        )
+                        dump_note = f" (dump DOM: {dump_path})"
+                except Exception:  # noqa: BLE001
+                    pass
+                logger.error(
+                    "Form mercato con quantita' errate verso '%s': "
+                    "previsto %s, trovato %s, extra %s — invio annullato%s",
+                    target, intended, matched, extra_filled, dump_note,
+                )
+                return ActionResult(
+                    False,
+                    f"quantita' nel form mercato diverse dal carico previsto "
+                    f"{intended}: trovato {matched} (extra {extra_filled})"
+                    f"{dump_note}",
+                )
+
         await sleep_human(self.settings.action_delay_min, self.settings.action_delay_max)
+
+        # Conteggio trasporti outbound PRIMA del click: il delta dopo il
+        # click decide se il submit ha gia' spedito (nuovo trasporto in
+        # tabella 'Mercanti in viaggio') o se il gioco mostra ancora un
+        # riepilogo da confermare.
+        _JS_COUNT_OUTBOUND = """
+            () => {
+                const scope = document.querySelector(
+                    '#content, .content, main'
+                ) || document.body;
+                let n = 0;
+                scope.querySelectorAll('table').forEach(tbl => {
+                    const head = (tbl.innerText || '')
+                        .slice(0, 300).toLowerCase();
+                    if (!/in viagg|unterwegs|on the way|outgoing|partenz/i
+                        .test(head)) return;
+                    tbl.querySelectorAll('tr').forEach(row => {
+                        const t = (row.innerText || '').trim();
+                        if (t.length > 5 &&
+                            row.querySelector('.timer, span.timer, .dur')) {
+                            n++;
+                        }
+                    });
+                });
+                return n;
+            }
+        """
+        try:
+            shipments_before = int(
+                await page.evaluate(_JS_COUNT_OUTBOUND) or 0
+            )
+        except Exception:  # noqa: BLE001
+            shipments_before = -1
 
         # 5. CONFERMA FINALE: Clic sul pulsante verde "Invia risorse" in fondo alla sezione
         send_buttons = [f"{send_scope} {s}" for s in selectors.MARKET_SEND_BUTTON] + selectors.MARKET_SEND_BUTTON
@@ -2820,8 +2961,26 @@ class ActionExecutor:
                 )
                 return ActionResult(False, "blocco di sicurezza: impedita modifica nome villaggio")
 
-        # Click di conferma riepilogo T4.x se richiesto dal gioco
-        await self._click_first(page, selectors.MARKET_CONFIRM_BUTTON)
+        # Click di conferma riepilogo T4.x se richiesto dal gioco.
+        # Si decide dal conteggio dei trasporti outbound: se il primo
+        # click ha gia' spedito (nuova riga in 'Mercanti in viaggio'),
+        # un secondo click creerebbe una spedizione duplicata → salto.
+        # Se il conteggio e' invariato il gioco mostra un riepilogo da
+        # confermare, oppure il click non ha preso → conferma/retry.
+        try:
+            shipments_after = int(
+                await page.evaluate(_JS_COUNT_OUTBOUND) or 0
+            )
+        except Exception:  # noqa: BLE001
+            shipments_after = -1
+        if shipments_before >= 0 and shipments_after > shipments_before:
+            logger.info(
+                "Invio mercanti verso '%s' rilevato dal conteggio "
+                "trasporti (%d -> %d): conferma non necessaria",
+                target, shipments_before, shipments_after,
+            )
+        else:
+            await self._click_first(page, selectors.MARKET_CONFIRM_BUTTON)
         await sleep_human(0.5, 1.0)
 
         # Radar Settore: vettore mercanti immediato (outbound + ritorno).

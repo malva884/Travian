@@ -56,6 +56,10 @@ SCAN_MIN_SECONDS = 5400.0   # 1.5h
 SCAN_MAX_SECONDS = 9000.0   # 2.5h
 # Minimo di unita' per raid quando farm_unit_qty = auto
 AUTO_QTY_FLOOR = 3
+# Contingente auto su un'oasi confermata vuota dalla mappa: sotto
+# EMPTY_OASIS_FLOOR il viaggio non ripaga il bottino trasportabile.
+EMPTY_OASIS_QTY = 30
+EMPTY_OASIS_FLOOR = 10
 
 # Budget anti page-load storm per ciclo (Smart Pre-Raid Intelligence):
 # letture scheda tile oasi, apertura report spia e missioni esploratori.
@@ -459,7 +463,6 @@ class FarmingManager:
         oasis_clear = bool(getattr(fcfg, "oasis_auto_clear", True))
         max_loss_pct = float(getattr(fcfg, "max_oasis_loss_pct", 0.0) or 0.0)
         min_loot = int(getattr(fcfg, "min_raid_loot", 150) or 150)
-        micro_qty = max(2, min(5, int(getattr(fcfg, "micro_raid_qty", 3) or 3)))
         max_per_raid = int(getattr(fcfg, "max_troops_per_raid", 0) or 0)
         if farm_unit_qty and farm_unit_qty > 0:
             # Override per-villaggio: funge da tetto per-raid
@@ -470,9 +473,6 @@ class FarmingManager:
         pending_to_s = (
             float(getattr(fcfg, "scout_pending_timeout_minutes", 60) or 60)
             * 60.0
-        )
-        nature_ttl_s = (
-            float(getattr(fcfg, "oasis_rescan_minutes", 30) or 30) * 60.0
         )
         hero_enabled = bool(
             getattr(settings.hero, "tactical_hero_enabled", True)
@@ -501,7 +501,24 @@ class FarmingManager:
             return False
 
         max_wave = max(1, int(fcfg.targets_per_wave or 1))
-        candidates = approved[:max_wave]
+        # Quota dedicata ai target MAI tentati (ne' raid ne' spiate):
+        # senza di essa gli approved piu' vicini (tipicamente oasi)
+        # monopolizzano la wave a ogni ciclo e i villaggi non vengono
+        # mai contattati.
+        fresh_targets = [
+            t for t in approved
+            if not (
+                float(getattr(t, "last_raid_ts", 0.0) or 0.0)
+                or float(getattr(t, "last_attempt_ts", 0.0) or 0.0)
+                or float(getattr(t, "last_scout_ts", 0.0) or 0.0)
+                or float(getattr(t, "last_scout_req_ts", 0.0) or 0.0)
+            )
+        ]
+        fresh_quota = min(len(fresh_targets), max(1, max_wave // 2))
+        fresh_pick = fresh_targets[:fresh_quota]
+        pick_ids = {id(t) for t in fresh_pick}
+        rest = [t for t in approved if id(t) not in pick_ids]
+        candidates = (fresh_pick + rest)[:max_wave]
         available = troops.get("u" + unit_key[1:], troops.get(unit_key, 0))
 
         # Chiave esploratore per la tribu' dell'account (fallback su
@@ -533,13 +550,10 @@ class FarmingManager:
             # ============ Caso A: OASI (is_oasis == True) ============
             if bool(getattr(t_obj, "is_oasis", False)):
                 details: dict | None = None
-                nature = dict(getattr(t_obj, "nature_troops", {}) or {})
-                stale = (
-                    not nature
-                    or (now_ts - float(getattr(t_obj, "nature_ts", 0.0) or 0.0))
-                    > nature_ttl_s
-                )
-                if stale and tile_reads < MAX_TILE_READS_PER_CYCLE:
+                # L'oasi si rilegge SEMPRE dalla mappa prima di razziare:
+                # le bestie respawnano e i dati memorizzati invecchiano
+                # — i raid vanno dimensionati sulle bestie viste ORA.
+                if tile_reads < MAX_TILE_READS_PER_CYCLE:
                     tile_reads += 1
                     try:
                         details = await observer.read_tile_details(tx, ty)
@@ -558,26 +572,38 @@ class FarmingManager:
                         )
                     nature = dict(details.get("nature_troops") or {})
                     farm_store.record_nature_troops(tx, ty, nature)
-                    if details.get("oasis_annexed"):
-                        # Oasi annessa a un villaggio giocatore ->
-                        # si tratta come Caso B (villaggio).
-                        pass
-                    else:
+                    if not details.get("oasis_annexed"):
                         return _eval_free_oasis(t_obj, nature)
-                elif details is None and not nature:
-                    # Lettura fallita e nessun dato precedente: prudenza,
-                    # non si raida un'oasi di cui non si sa nulla.
-                    return f"({tx}|{ty}) scheda oasi non leggibile"
+                    # Oasi annessa a un villaggio giocatore -> non piu'
+                    # libera: esclusa dai raid e messa in pausa lunga
+                    # (rivalutata periodicamente se viene rilasciata).
+                    farm_store.set_pause_at(
+                        tx, ty, 24.0, "oasi annessa/occupata"
+                    )
+                    return (
+                        f"({tx}|{ty}) skip: oasi non piu' libera "
+                        "(annessa a un villaggio)"
+                    )
                 else:
-                    return _eval_free_oasis(t_obj, nature)
+                    # Scheda non letta o non valida: nessun raid cieco
+                    # su un'oasi di cui non si conoscono le bestie.
+                    return (
+                        f"({tx}|{ty}) scheda oasi non leggibile — "
+                        "raid annullato"
+                    )
 
             # ============ Caso B: VILLAGGIO (o oasi annessa) ============
             if not auto_scout:
                 # Ricognizione disattivata: raid legacy su quantita' fissa.
-                qty = farm_unit_qty if farm_unit_qty > 0 else AUTO_QTY_FLOOR
-                qty = min(qty, remaining.get("u" + unit_key[1:], 0))
-                if qty <= 0:
-                    return f"({tx}|{ty}) truppe esaurite"
+                wanted = (
+                    farm_unit_qty if farm_unit_qty > 0 else AUTO_QTY_FLOOR
+                )
+                qty = min(wanted, remaining.get("u" + unit_key[1:], 0))
+                floor = min(wanted, AUTO_QTY_FLOOR)
+                if qty < floor:
+                    return (
+                        f"({tx}|{ty}) truppe residue {qty} < minimo {floor}"
+                    )
                 remaining["u" + unit_key[1:]] -= qty
                 raid_plan.append({
                     "x": tx, "y": ty,
@@ -657,13 +683,20 @@ class FarmingManager:
                         tx, ty, f"bottino {loot} < soglia {min_loot}"
                     )
                     return f"({tx}|{ty}) bottino {loot} < {min_loot}"
-                qty = combat_calc.troops_for_loot(
+                need = combat_calc.troops_for_loot(
                     loot, unit_key,
-                    remaining.get("u" + unit_key[1:], 0),
+                    1_000_000,
                     max_troops_per_raid=max_per_raid,
                 )
-                if qty <= 0:
-                    return f"({tx}|{ty}) truppe insufficienti"
+                qty = min(
+                    need, remaining.get("u" + unit_key[1:], 0)
+                )
+                floor = min(need, AUTO_QTY_FLOOR)
+                if qty < floor:
+                    return (
+                        f"({tx}|{ty}) truppe residue {qty} < "
+                        f"necessarie {need}"
+                    )
                 remaining["u" + unit_key[1:]] -= qty
                 raid_plan.append({
                     "x": tx, "y": ty,
@@ -696,12 +729,22 @@ class FarmingManager:
             tx, ty = int(t_obj.x), int(t_obj.y)
             ukey = "u" + unit_key[1:]
             if not combat_calc.normalize_nature(nature):
-                # Oasi vuota: micro-raid per il bottino rigenerato.
-                qty = min(
-                    micro_qty, remaining.get(ukey, 0), max_per_raid or 99
+                # Oasi confermata vuota dalla mappa: nessuna bestie ->
+                # nessuna perdita possibile. Si invia un contingente
+                # utile al bottino (farm_unit_qty o auto), non un
+                # micro-raid da poche unita' che non copre il viaggio.
+                wanted = (
+                    farm_unit_qty if farm_unit_qty > 0 else EMPTY_OASIS_QTY
                 )
-                if qty <= 0:
-                    return f"({tx}|{ty}) truppe esaurite"
+                qty = min(
+                    wanted, remaining.get(ukey, 0), max_per_raid or 99
+                )
+                floor = min(wanted, EMPTY_OASIS_FLOOR)
+                if qty < floor:
+                    return (
+                        f"({tx}|{ty}) truppe residue {qty} < "
+                        f"minimo {floor}"
+                    )
                 remaining[ukey] -= qty
                 raid_plan.append({
                     "x": tx, "y": ty,

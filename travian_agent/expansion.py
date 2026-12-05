@@ -175,12 +175,26 @@ def save_culture_points(
         logger.debug("save_culture_points fallito", exc_info=True)
 
 
+def _keep_floor(keep: float, capacity: int, ratio: float) -> float:
+    """Soglia trattenuta per risorsa.
+
+    ``keep`` e' la riserva utente (VillageConfig.resource_keep):
+    - ``0 < keep < 1`` → frazione della capienza (es. 0.25 = 25%);
+    - ``keep >= 1`` → quantita' assoluta;
+    - ``keep == 0`` → ``ratio`` proporzionale di default.
+    """
+    if keep > 0:
+        return capacity * keep if keep < 1 else keep
+    return capacity * ratio
+
+
 def feeder_surplus(
     state: GameState,
     keep_ratio: float = FEEDER_KEEP_RATIO,
     crop_keep_ratio: float = FEEDER_CROP_KEEP_RATIO,
+    resource_keep: float = 0.0,
 ) -> dict[str, int]:
-    """Surplus spedibile da un feeder: quantita' sopra keep_ratio di capienza.
+    """Surplus spedibile da un feeder: quantita' sopra la riserva.
 
     Valutato per risorsa: una scorta bassa di legno/argilla/ferro non blocca
     l'invio di un'altra risorsa realmente in eccesso (es. grano). Con
@@ -188,24 +202,30 @@ def feeder_surplus(
     la quota oltre ``FEEDER_CROP_NEGATIVE_KEEP_RATIO`` del granaio: un
     granaio comunque in eccesso alimenta la rete senza affamare il villaggio.
 
+    ``resource_keep`` (spec Impostazioni Avanzate Villaggio) e' la riserva
+    per-risorsa dichiarata dall'utente: frazione di capienza se <1
+    (0.25 = 25%), quantita' assoluta se >=1. Con bilancio grano negativo
+    resta comunque attiva la soglia prudente del 60% del granaio, a
+    tutela delle truppe.
+
     Ritorna {wood, clay, iron, crop} con solo voci positive, cappate a
     FEED_CAP_PER_RESOURCE per spedizione.
     """
     res = state.resources
     out: dict[str, int] = {}
-    for name in ("wood", "clay", "iron"):
-        cap = res.warehouse_capacity
-        if cap <= 0:
-            continue
-        excess = int(getattr(res, name) - cap * keep_ratio)
-        if excess > 0:
-            out[name] = min(excess, FEED_CAP_PER_RESOURCE)
+    cap = res.warehouse_capacity
+    if cap > 0:
+        floor = _keep_floor(resource_keep, cap, keep_ratio)
+        for name in ("wood", "clay", "iron"):
+            excess = int(getattr(res, name) - floor)
+            if excess > 0:
+                out[name] = min(excess, FEED_CAP_PER_RESOURCE)
     cap = res.granary_capacity
     if cap > 0:
-        keep = crop_keep_ratio
+        keep = _keep_floor(resource_keep, cap, crop_keep_ratio)
         if res.crop_balance is not None and res.crop_balance < 0:
-            keep = max(keep, FEEDER_CROP_NEGATIVE_KEEP_RATIO)
-        excess = int(res.crop - cap * keep)
+            keep = max(keep, cap * FEEDER_CROP_NEGATIVE_KEEP_RATIO)
+        excess = int(res.crop - keep)
         if excess > 0:
             out["crop"] = min(excess, FEED_CAP_PER_RESOURCE)
     return out

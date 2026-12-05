@@ -22,6 +22,7 @@ state/defense_<account>.json e sopravvivono ai riavvii del bot.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -67,6 +68,13 @@ _THREAT_STALE_SECONDS = 30.0
 # Quanto resta visibile un rinforzo inviato nel feed di coordinamento
 _REINFORCE_LOG_TTL = 3600.0
 
+# Cancel in-flight (tecnica 'dodge-return'): il server consente di
+# annullare un movimento in uscita entro 90s dall'invio; le truppe
+# invertono a mezza strada e rientrano in ~2x il tempo trascorso.
+# Margine di sicurezza sul limite hard: il click deve partire prima.
+_CANCEL_WINDOW_SECONDS = 90.0
+_CANCEL_SAFETY_MARGIN = 10.0
+
 
 @dataclass
 class PendingDodge:
@@ -81,6 +89,7 @@ class PendingDodge:
     dest_x: int | None = None
     dest_y: int | None = None
     sent: bool = False
+    sent_ts: float = 0.0       # ts invio: deadline del cancel 90s
 
 
 @dataclass
@@ -126,6 +135,9 @@ class DefenseManager:
     dodges: dict[str, PendingDodge] = field(default_factory=dict)   # key: village_id
     recalls: list[PendingRecall] = field(default_factory=list)
     threats: dict[str, dict] = field(default_factory=dict)
+    # Ultimo piano del Wave Planner per villaggio (key: village_id):
+    # prodotto in advisory/auto, esposto via /api/intel e audit.
+    wave_plans: dict[str, dict] = field(default_factory=dict)
     reinforces: list[PendingReinforce] = field(default_factory=list)
     emergency_until: dict[str, float] = field(default_factory=dict)
     _audit: list[dict] = field(default_factory=list)
@@ -169,6 +181,11 @@ class DefenseManager:
                     for k, v in (data.get("threats") or {}).items()
                     if isinstance(v, dict)
                 }
+                self.wave_plans = {
+                    str(k): dict(v)
+                    for k, v in (data.get("wave_plans") or {}).items()
+                    if isinstance(v, dict)
+                }
                 self.reinforces = [
                     PendingReinforce(**v)
                     for v in (data.get("reinforces") or [])
@@ -188,6 +205,7 @@ class DefenseManager:
                     "dodges": {k: vars(v) for k, v in self.dodges.items()},
                     "recalls": [vars(r) for r in self.recalls],
                     "threats": self.threats,
+                    "wave_plans": self.wave_plans,
                     "reinforces": [vars(r) for r in self.reinforces],
                     "emergency_until": self.emergency_until,
                 },
@@ -338,6 +356,87 @@ class DefenseManager:
             return True
         return False
 
+    def _apply_attacker_intel(
+        self,
+        *,
+        intel: "AttackerIntelStore",
+        attacks: list["IncomingAttack"],
+        threats: list["IncomingAttack"],
+        village: "Village",
+        prefix: str,
+        now: float,
+    ) -> list["IncomingAttack"]:
+        """Consulta i profili attaccanti e filtra le minacce.
+
+        - Registra un sighting per ogni movimento ostile osservato
+          (popola l'intelligence anche senza report difensivi).
+        - Minaccia da attaccante con profilo 'low' (>=3 battaglie tutte
+          fake/scout) -> declassata: non attiva drain/dodge.
+        - Minaccia da attaccante con profilo 'high' (assedio/chiefing
+          nello storico) -> mantenuta e segnalata in audit.
+        """
+        from .attacker_intel import THREAT_HIGH, THREAT_LOW
+
+        for mv in attacks:
+            if not mv.is_threat:
+                continue
+            try:
+                intel.record_sighting(
+                    attacker=mv.attacker or "",
+                    x=mv.counterpart_x,
+                    y=mv.counterpart_y,
+                    movement_type=mv.movement_type,
+                    target_village=village.name or "",
+                    arrival_ts=mv.arrival_ts,
+                    now=now,
+                )
+            except Exception:  # noqa: BLE001
+                continue
+
+        kept: list["IncomingAttack"] = []
+        for mv in threats:
+            prof = intel.profile_for(
+                mv.attacker or "", mv.counterpart_x, mv.counterpart_y
+            )
+            if prof is None:
+                kept.append(mv)
+                continue
+            if prof.threat_level == THREAT_LOW:
+                self._audit_event(
+                    "THREAT_DOWNGRADED",
+                    "SKIPPED",
+                    f"Attacco da '{prof.name or prof.key}' declassato: "
+                    f"profilo noto ({len(prof.attacks)} battaglie, "
+                    f"stile {prof.style}) — solo fake/scout",
+                    attacker=prof.name or prof.key,
+                    profile_key=prof.key,
+                    style=prof.style,
+                )
+                logger.info(
+                    "%s Attacco da '%s' declassato (profilo fake/scout).",
+                    prefix, prof.name or prof.key,
+                )
+                continue
+            if prof.threat_level == THREAT_HIGH:
+                self._audit_event(
+                    "KNOWN_HOSTILE",
+                    "EXECUTED",
+                    f"Attaccante '{prof.name or prof.key}' con storico "
+                    f"{prof.style}: protocollo completo mantenuto",
+                    attacker=prof.name or prof.key,
+                    profile_key=prof.key,
+                    style=prof.style,
+                    attacks_seen=len(prof.attacks),
+                )
+                logger.warning(
+                    "%s Attaccante noto '%s' (stile %s, %d report): "
+                    "massima allerta.",
+                    prefix, prof.name or prof.key, prof.style,
+                    len(prof.attacks),
+                )
+            kept.append(mv)
+        return kept
+
     # ------------------------------------------------------------------
     # Entry point: chiamato dall'orchestrator per ogni villaggio del ciclo
     # ------------------------------------------------------------------
@@ -355,6 +454,7 @@ class DefenseManager:
         market_slot: int,
         prefix: str,
         now: float | None = None,
+        intel: "AttackerIntelStore | None" = None,
     ) -> None:
         cfg = settings.defense
         if not cfg.enabled:
@@ -400,6 +500,20 @@ class DefenseManager:
             a for a in attacks
             if a.is_threat and not a.is_likely_fake(cfg.fake_troop_threshold)
         ]
+
+        # Attacker Intelligence: i movimenti ostili osservati alimentano
+        # i profili; un attaccante noto per fake/scout viene declassato,
+        # uno con storia di assedio/chiefing resta minaccia piena.
+        if intel is not None:
+            threats = self._apply_attacker_intel(
+                intel=intel,
+                attacks=attacks,
+                threats=threats,
+                village=village,
+                prefix=prefix,
+                now=now,
+            )
+
         self.record_threats(village, threats, now)
         if not threats:
             return
@@ -419,6 +533,42 @@ class DefenseManager:
             seconds_to_impact=secs,
             label=nearest.label or "",
         )
+
+        # Wave Planner: classifica le ondate (dodge/stand/snipe/monitor).
+        # Senza questa chiamata 'plan' restava indefinito -> NameError
+        # subito dopo ATTACK_DETECTED e interruzione di tutta la risposta
+        # difensiva (lock, drain, dodge mai eseguiti).
+        plan = self._run_wave_planner(
+            threats=threats,
+            intel=intel,
+            cfg=cfg,
+            village=village,
+            prefix=prefix,
+            now=now,
+        )
+
+        # Auto mode: il planner non ha richiesto evacuazioni (tutte le
+        # wave sono stand/monitor) -> niente drain ne' fuga, la
+        # guarnigione resta a combattere.
+        if (
+            plan is not None
+            and plan.waves
+            and str(getattr(cfg, "wave_planner_mode", "") or "").lower()
+            == "auto"
+            and not any(w.action == "dodge" for w in plan.waves)
+        ):
+            self._audit_event(
+                "PLAN_STAND",
+                "EXECUTED",
+                f"Wave planner [auto]: nessuna wave da evacuare su "
+                f"'{village.name}' — guarnigione resta a difendere",
+                waves=len(plan.waves),
+            )
+            logger.info(
+                "%s Wave plan [auto]: stand — nessuna evacuazione.",
+                prefix,
+            )
+            return
 
         # Ripulisce eventuale dodge scaduto o relativo ad altra ondata
         pending = self.dodges.get(vid_key)
@@ -516,7 +666,82 @@ class DefenseManager:
                 pending=pending,
                 rally_slot=rally_slot,
                 prefix=prefix,
+                plan=plan,
             )
+
+    # ------------------------------------------------------------------
+    # Wave Planner (defense_planner.plan_waves)
+    # ------------------------------------------------------------------
+    def _run_wave_planner(
+        self,
+        *,
+        threats: list["IncomingAttack"],
+        intel: "AttackerIntelStore | None",
+        cfg,
+        village: "Village",
+        prefix: str,
+        now: float,
+    ):
+        """Esegue il planner per-ondata e persiste il piano per la UI.
+
+        Ritorna il WavePlan (o None se off/nessuna minaccia). In
+        modalita' 'auto' le decisioni sono applicate a dodge/recall:
+        - wave leggere successive -> recall 'snipe' (rientro a
+          combattere, non rinviato da _process_recalls);
+        - nessun 'dodge' nel piano -> salta drain/evacuazione (stand).
+        """
+        vid_key = str(village.village_id or 0)
+        mode = str(getattr(cfg, "wave_planner_mode", "off") or "off").lower()
+        if mode == "off":
+            if vid_key in self.wave_plans:
+                self.wave_plans.pop(vid_key, None)
+                self._save()
+            return None
+        if not threats:
+            if vid_key in self.wave_plans:
+                self.wave_plans.pop(vid_key, None)
+                self._save()
+            return None
+
+        try:
+            from .defense_planner import plan_waves
+        except Exception:  # noqa: BLE001
+            return None
+
+        plan = plan_waves(
+            threats, intel=intel, cfg=cfg, village=village, now=now
+        )
+        summary = plan.summary()
+        summary["mode"] = mode
+        self.wave_plans[vid_key] = summary
+        entry = self.threats.get(vid_key)
+        if entry is not None:
+            entry["wave_plan"] = summary
+        self._save()
+
+        desc = "; ".join(
+            f"W{w.seq}:{w.action}({w.style})" for w in plan.waves
+        )
+        self._audit_event(
+            "WAVE_PLAN",
+            "EXECUTED",
+            f"Piano onde su '{village.name}' [{mode}]: {desc}",
+            mode=mode,
+            waves=[
+                {
+                    "seq": w.seq,
+                    "arrival_ts": w.arrival_ts,
+                    "attacker": w.attacker,
+                    "style": w.style,
+                    "action": w.action,
+                    "reason": w.reason,
+                    "seconds_to_impact": w.seconds_to_impact,
+                }
+                for w in plan.waves
+            ],
+        )
+        logger.info("%s Wave plan [%s]: %s", prefix, mode, desc)
+        return plan
 
     # ------------------------------------------------------------------
     # Fase 2: Resource Drain
@@ -925,6 +1150,7 @@ class DefenseManager:
         pending: PendingDodge,
         rally_slot: int,
         prefix: str,
+        plan=None,
     ) -> None:
         action = Action(
             type=ActionType.SEND_CUSTOM_RAID,
@@ -952,19 +1178,63 @@ class DefenseManager:
         )
         if result.success:
             pending.sent = True
+            pending.sent_ts = time.time()
             cfg = settings.defense
-            self.recalls.append(
-                PendingRecall(
-                    host_village_id=pending.dest_village_id,
-                    home_village_id=pending.home_village_id,
-                    home_name=pending.home_name,
-                    home_x=village.x,
-                    home_y=village.y,
-                    recall_at_ts=pending.attack_arrival_ts + cfg.recall_delay_seconds,
-                    troops=pending.troops,
-                )
+            # Wave Planner [auto]: se il piano prevede uno SNIPE, il
+            # rientro va marcato 'snipe' -> _process_recalls lo esegue
+            # subito dopo l'impatto invece di rinviarlo oltre le wave
+            # successive (le truppe tornano a casa a combatterle).
+            purpose = "dodge"
+            wp = self.wave_plans.get(str(village.village_id or 0)) or {}
+            if str(wp.get("mode") or "") == "auto" and any(
+                w.get("action") == "snipe" for w in (wp.get("waves") or [])
+            ):
+                purpose = "snipe"
+            rec = PendingRecall(
+                host_village_id=pending.dest_village_id,
+                home_village_id=pending.home_village_id,
+                home_name=pending.home_name,
+                home_x=village.x,
+                home_y=village.y,
+                recall_at_ts=pending.attack_arrival_ts + cfg.recall_delay_seconds,
+                troops=pending.troops,
+                purpose=purpose,
             )
+            self.recalls.append(rec)
+            if purpose == "snipe":
+                self._audit_event(
+                    "SNIPE_RECALL",
+                    "EXECUTED",
+                    "Wave planner [auto]: rientro immediato dopo "
+                    "l'impatto per intercettare le wave leggere "
+                    "successive (snipe)",
+                    home=village.name or "",
+                )
             self._save()
+
+            # Snipe veloce via cancel in-flight (finestra 90s):
+            # annullando il rinforzo le truppe invertono a mezza
+            # strada e rientrano in ~2x il tempo trascorso — molto
+            # piu' rapido del giro completo verso l'ospite. Il cancel
+            # avviene appena DOPO l'impatto: prima, le truppe
+            # resterebbero a casa e subirebbero il martello.
+            if purpose == "snipe" and bool(
+                getattr(cfg, "snipe_via_cancel", True)
+            ):
+                cancelled = await self._cancel_dodge_movement(
+                    executor=executor,
+                    settings=settings,
+                    village=village,
+                    pending=pending,
+                    rally_slot=rally_slot,
+                    prefix=prefix,
+                )
+                if cancelled:
+                    # Il server riporta le truppe a casa da solo:
+                    # il recall appena creato non serve piu'.
+                    if rec in self.recalls:
+                        self.recalls.remove(rec)
+                    self._save()
             logger.warning(
                 "%s Dodge eseguito: %s. Rientro programmato dopo l'impatto.",
                 prefix, result.message,
@@ -974,6 +1244,154 @@ class DefenseManager:
                 "%s Dodge fallito: %s (riprovo al prossimo ciclo).",
                 prefix, result.message,
             )
+
+    async def _cancel_dodge_movement(
+        self,
+        *,
+        executor: "ActionExecutor",
+        settings: Settings,
+        village: "Village",
+        pending: PendingDodge,
+        rally_slot: int,
+        prefix: str,
+    ) -> bool:
+        """Cancel in-flight del rinforzo di fuga (finestra 90s).
+
+        Tecnica 'dodge-return': annullare il movimento entro 90s
+        dall'invio fa invertire le truppe a mezza strada, che
+        rientrano a casa in ~2x il tempo trascorso — abbastanza
+        veloce da intercettare la wave leggera successiva (snipe).
+        Il cancel e' schedulato appena DOPO l'impatto previsto;
+        il recall classico resta come fallback se il click non va.
+        """
+        cfg = settings.defense
+        browser = getattr(executor, "browser", None)
+        page = getattr(browser, "page", None) if browser else None
+        if page is None or not rally_slot or not pending.sent_ts:
+            return False
+
+        cancel_at = pending.attack_arrival_ts + float(
+            getattr(cfg, "snipe_cancel_delay_seconds", 8) or 8
+        )
+        deadline = pending.sent_ts + (
+            _CANCEL_WINDOW_SECONDS - _CANCEL_SAFETY_MARGIN
+        )
+        if cancel_at > deadline:
+            self._audit_event(
+                "DODGE_CANCEL",
+                "BLOCKED",
+                "Cancel snipe impossibile: impatto a "
+                f"{int(pending.attack_arrival_ts - pending.sent_ts)}s "
+                "dall'invio, oltre la finestra 90s — rientro classico",
+            )
+            return False
+        wait = cancel_at - time.time()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        if time.time() > deadline:
+            self._audit_event(
+                "DODGE_CANCEL",
+                "BLOCKED",
+                "Finestra cancel 90s scaduta durante l'attesa — "
+                "rientro classico via recall",
+            )
+            return False
+
+        coords = f"({pending.dest_x}|{pending.dest_y})"
+        try:
+            url = f"{selectors.PATH_BUILD}?id={rally_slot}"
+            if village.village_id:
+                url += f"&newdid={village.village_id}"
+            await browser.goto(url)
+            status = await page.evaluate(
+                """
+                (coords) => {
+                    const norm = t => (t || '').replace(/\\s+/g, '');
+                    const rows = document.querySelectorAll(
+                        'table.troop_details tr, table.movements tr, ' +
+                        '.troop_details tr, #movements tr, .movements tr'
+                    );
+                    let found = 'notfound';
+                    rows.forEach(row => {
+                        if (found === 'clicked' ||
+                            !norm(row.innerText).includes(coords)) return;
+                        found = 'no-control';
+                        const ctrl = row.querySelector(
+                            'a[href*="cancel" i], a[href*="&d="], a.abort, ' +
+                            'button.abort, [class*="abort" i] a, ' +
+                            '[class*="cancel" i] a, img.del'
+                        );
+                        if (ctrl) {
+                            const host = ctrl.tagName === 'IMG'
+                                ? ctrl.closest('a,button') : ctrl;
+                            (host || ctrl).click();
+                            found = 'clicked';
+                        }
+                    });
+                    return found;
+                }
+                """,
+                coords,
+            )
+            if status != "clicked":
+                self._audit_event(
+                    "DODGE_CANCEL",
+                    "BLOCKED",
+                    f"Cancel snipe: controllo annullamento non trovato "
+                    f"({status}) nella riga {coords} — rientro classico",
+                )
+                return False
+            await page.wait_for_timeout(1500)
+            still_there = await page.evaluate(
+                """
+                (coords) => {
+                    const norm = t => (t || '').replace(/\\s+/g, '');
+                    const rows = document.querySelectorAll(
+                        'table.troop_details tr, table.movements tr, ' +
+                        '.troop_details tr, #movements tr, .movements tr'
+                    );
+                    for (const row of rows) {
+                        if (norm(row.innerText).includes(coords)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                """,
+                coords,
+            )
+            if still_there:
+                self._audit_event(
+                    "DODGE_CANCEL",
+                    "BLOCKED",
+                    "Cancel cliccato ma il movimento risulta ancora "
+                    "attivo — rientro classico via recall",
+                )
+                return False
+            self._audit_event(
+                "DODGE_CANCEL",
+                "EXECUTED",
+                "Cancel in-flight entro 90s: truppe in inversione, "
+                "rientro rapido a casa per intercettare la wave "
+                "successiva (snipe)",
+                dest_x=pending.dest_x,
+                dest_y=pending.dest_y,
+            )
+            logger.warning(
+                "%s Dodge annullato in-flight (90s): rientro rapido "
+                "per lo snipe.",
+                prefix,
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s Cancel dodge fallito: %s", prefix, exc)
+            self._audit_event(
+                "DODGE_CANCEL",
+                "BLOCKED",
+                f"Cancel snipe fallito ({exc}) — rientro classico "
+                "via recall",
+            )
+            return False
 
     async def _process_recalls(
         self,

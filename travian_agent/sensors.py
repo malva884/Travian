@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -493,6 +494,9 @@ class TravianParser:
 
     def __init__(self, page: Page) -> None:
         self.page = page
+        # Diagnostica ultima scansione report difensivi: popolata da
+        # read_defense_reports, letta dall'orchestrator -> intel store.
+        self.last_defense_scan: dict = {}
         # Tab Residenza che l'ultima volta conteneva il riepilogo CP:
         # evita di riprovare tutte le tab a ogni ciclo.
         self._cp_tab: str | None = None
@@ -5212,6 +5216,440 @@ class TravianParser:
             },
             "wall_level": safe_int(data.get("wall_level")),
             "scouts_lost": bool(data.get("scouts_lost")),
+        }
+
+    async def read_defense_reports(
+        self,
+        own_names: list[str] | None = None,
+        own_coords: set[tuple[int, int]] | None = None,
+        *,
+        limit: int = 20,
+        detail_limit: int = 5,
+        skip_ids: set[str] | None = None,
+    ) -> list[dict]:
+        """Legge i report di attacco subiti (sezione difesa di berichte.php).
+
+        Scorre la lista completa dei report, filtra le righe il cui
+        bersaglio e' un nostro villaggio (nome o coordinate in
+        ``own_names``/``own_coords``) e per quelli non ancora visti
+        (``skip_ids``) apre il dettaglio per estrarre truppe e perdite
+        dell'attaccante — fonte primaria dei profili attacker_intel.
+
+        Ritorna dict::
+            {report_id, ts, attacker, attacker_x, attacker_y,
+             target_name, target_x, target_y,
+             attacker_troops: {uN: n}, attacker_losses_total: int,
+             defender_losses_total: int, loot: {wood, clay, iron, crop}}
+        """
+        if not self.page:
+            return []
+        try:
+            await self._goto(
+                _abs_game_url(self.page.url or "", "berichte.php"),
+            )
+        except Exception:  # noqa: BLE001
+            return []
+
+        names = [
+            str(n).strip().lower()
+            for n in (own_names or [])
+            if str(n or "").strip()
+        ]
+        coords = {
+            (int(cx), int(cy)) for cx, cy in (own_coords or set())
+        }
+        skipped = {str(s) for s in (skip_ids or set())}
+
+        # 1) Lista report: id, testo riga, link dettaglio, eventuali
+        #    coordinate nel soggetto.
+        try:
+            rows: list = await self.page.evaluate(
+                """
+                (maxCount) => {
+                    const toInt = (s) => parseInt(
+                        String(s).replace(/[\\u2212\\u2010-\\u2015]/g, '-'), 10
+                    );
+                    const coordRe = /\\(\\s*([+\\u2212\\u2010-\\u2015\\-]?\\d+)\\s*[|/]\\s*([+\\u2212\\u2010-\\u2015\\-]?\\d+)\\s*\\)/g;
+                    const out = [];
+                    const rows = document.querySelectorAll(
+                        '#overview tbody tr, table.reports tbody tr, ' +
+                        '#reports tbody tr, tr:has(.subject), tr:has(.sub)'
+                    );
+                    let count = 0;
+                    rows.forEach(row => {
+                        if (count >= maxCount) return;
+                        // UI moderna: i link soggetto sono RELATIVI
+                        // ("?id=123&s=1"), non "berichte.php?id=".
+                        // L'id canonico e' anche nel checkbox ids[].
+                        const link = row.querySelector(
+                            'a[href*="berichte.php?id="], a[href*="report?id="], ' +
+                            'td.sub a[href*="?id="], td.sub a[href*="&id="]'
+                        );
+                        const cb = row.querySelector('input[name="ids[]"]');
+                        const cbId = cb ? (cb.value || '') : '';
+                        if (!link && !cbId) return;
+                        const href = link
+                            ? (link.href || link.getAttribute('href') || '')
+                            : '';
+                        const m = href.match(/[?&]id=(\\d+)/);
+                        const reportId = cbId || (m ? m[1] : '');
+                        if (!reportId) return;
+                        const text = (row.innerText || '').trim();
+                        const coordsFound = [];
+                        let cm;
+                        while ((cm = coordRe.exec(text)) !== null) {
+                            coordsFound.push([toInt(cm[1]), toInt(cm[2])]);
+                        }
+                        // Timestamp della riga (ultima cella ora/data).
+                        let tsText = '';
+                        const cells = row.querySelectorAll('td');
+                        if (cells.length)
+                            tsText = (cells[cells.length - 1].innerText || '')
+                                .trim();
+                        const subject = link
+                            ? (link.innerText || '').trim()
+                            : '';
+                        const icon = row.querySelector(
+                            'img[class*="iReport"]'
+                        );
+                        const iconAlt = icon
+                            ? (icon.getAttribute('alt') || '')
+                            : '';
+                        out.push({
+                            report_id: reportId,
+                            href: href,
+                            text: text,
+                            subject: subject,
+                            icon_alt: iconAlt,
+                            ts_text: tsText,
+                            coords: coordsFound,
+                        });
+                        count++;
+                    });
+                    return out;
+                }
+                """,
+                limit,
+            )
+        except Exception:  # noqa: BLE001
+            return []
+
+        # Diagnostica: se la lista non produce righe o nessun report
+        # matcha i nostri villaggi, dumpiamo l'HTML per capire il DOM
+        # reale della UI (selettori/list layout possono cambiare).
+        try:
+            row_count = len(rows or [])
+            self.last_defense_scan.update(
+                {
+                    "stage": "rows_eval",
+                    "rows": row_count,
+                    "sample": [
+                        str(r.get("subject") or r.get("text") or "")[:60]
+                        for r in (rows or [])[:5]
+                    ],
+                }
+            )
+            if row_count == 0:
+                logger.info(
+                    "[intel] berichte.php: 0 righe report rilevate "
+                    "(url=%s) — dump DOM in debug/berichte_scan.html",
+                    self.page.url,
+                )
+                _DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+                (_DEBUG_DIR / "berichte_scan.html").write_text(
+                    await self.page.content(), encoding="utf-8"
+                )
+        except Exception:  # noqa: BLE001
+            row_count = -1
+
+        defensive_rows: list[dict] = []
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            rid = str(row.get("report_id") or "")
+            if not rid or rid in skipped:
+                continue
+            text_l = str(row.get("text") or "").lower()
+            subject_l = str(row.get("subject") or "").lower()
+            # Un report e' difensivo se il BERSAGLIO e' un nostro
+            # villaggio: match sul soggetto ("Juno attacca Pizzo") o su
+            # coordinate note. I report in cui l'ATTORE e' nostro
+            # (soggetto che inizia con un nostro nome, es. "Pizzo
+            # rinforza Vibo Valentia") NON sono difesa e vanno esclusi.
+            is_ours = False
+            if names and subject_l:
+                actor_is_ours = any(
+                    subject_l.startswith(n) for n in names
+                )
+                if not actor_is_ours and any(n in subject_l for n in names):
+                    is_ours = True
+            elif names and text_l:
+                # Senza soggetto isolato: fallback euristico — match su
+                # nome proprio non in prima posizione del testo riga.
+                actor_is_ours = any(
+                    text_l.startswith(n) for n in names
+                )
+                if not actor_is_ours and any(n in text_l for n in names):
+                    is_ours = True
+            if not is_ours and coords:
+                for cx, cy in row.get("coords") or []:
+                    if (int(cx), int(cy)) in coords:
+                        is_ours = True
+                        break
+            if is_ours:
+                defensive_rows.append(row)
+
+        if rows and not defensive_rows:
+            samples = [
+                str(r.get("text") or "")[:60] for r in (rows or [])[:3]
+            ]
+            logger.info(
+                "[intel] berichte.php: %d righe lette ma 0 match con "
+                "villaggi propri %s — campioni: %s",
+                len(rows), names, samples,
+            )
+
+        results: list[dict] = []
+        self.last_defense_scan["defensive"] = len(defensive_rows)
+        failed = 0
+        reasons: dict[str, int] = {}
+        for row in defensive_rows[: max(0, int(detail_limit))]:
+            self._detail_fail_reason = ""
+            self._detail_fail_msg = ""
+            try:
+                detail = await self._parse_defense_report_detail(
+                    str(row.get("href") or ""), row
+                )
+            except Exception:  # noqa: BLE001
+                detail = None
+            if detail:
+                results.append(detail)
+            else:
+                failed += 1
+                r = self._detail_fail_reason or "unknown"
+                reasons[r] = reasons.get(r, 0) + 1
+                msg = getattr(self, "_detail_fail_msg", "")
+                if msg and "fail_msg" not in self.last_defense_scan:
+                    self.last_defense_scan["fail_msg"] = msg
+        self.last_defense_scan["details"] = len(results)
+        self.last_defense_scan["details_failed"] = failed
+        self.last_defense_scan["fail_reasons"] = reasons
+        self.last_defense_scan["stage"] = "done"
+        return results
+
+    async def _parse_defense_report_detail(
+        self, href: str, row: dict
+    ) -> dict | None:
+        """Apre il report singolo e legge la sezione attaccante."""
+        if not href:
+            self._detail_fail_reason = "no_href"
+            return None
+        # link.href dal DOM e' gia' risolto (assoluto). href relativi
+        # "?id=..." vanno uniti alla pagina corrente (berichte.php),
+        # NON alla root — _abs_game_url li manderebbe su "/?id=".
+        if href.startswith("http"):
+            target = href
+        elif href.startswith("?"):
+            target = urljoin(self.page.url or "", href)
+        else:
+            target = _abs_game_url(self.page.url or "", href)
+        try:
+            await self._goto(target)
+        except Exception:  # noqa: BLE001
+            self._detail_fail_reason = "goto"
+            return None
+        # La pagina dettaglio puo' eseguire un secondo redirect dopo
+        # domcontentloaded: attendo stabilizzazione, poi retry evaluate.
+        try:
+            await self.page.wait_for_load_state(
+                "networkidle", timeout=8000
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        data = None
+        for _attempt in range(2):
+            try:
+                data = await self.page.evaluate(
+                """
+                () => {
+                    const num = (t) => {
+                        const m = String(t || '').match(/(\\d[\\d.]*)/);
+                        return m
+                            ? parseInt(m[1].replace(/\\./g, ''), 10) : 0;
+                    };
+                    const toInt = (s) => parseInt(
+                        String(s).replace(/[\\u2212\\u2010-\\u2015]/g, '-'), 10
+                    );
+                    const readUnits = (rootSel, lossOnly) => {
+                        const root = document.querySelector(rootSel);
+                        const troops = {};
+                        const losses = {};
+                        if (!root) return {troops, losses};
+                        const rows = root.querySelectorAll('tr');
+                        rows.forEach(r => {
+                            // Righe perdite: classe/cellule 'loss'/'casualty'
+                            const isLoss = /loss|casualt|perd/i.test(
+                                r.getAttribute('class') || ''
+                            );
+                            r.querySelectorAll(
+                                'img[class*="unit"], i[class*="unit"], ' +
+                                '[class*=" unit u"], [class*="unit u"]'
+                            ).forEach(icon => {
+                                const cls = icon.getAttribute('class') || '';
+                                const m = cls.match(
+                                    /(?:^|[\\s_\\-])u(\\d{1,2})(?=[\\s\\-]|$)/
+                                );
+                                if (!m) return;
+                                const cell = icon.closest('td, a, li, div');
+                                let qty = 0;
+                                if (cell) {
+                                    qty = num(cell.innerText || '');
+                                    if (!qty && cell.nextElementSibling)
+                                        qty = num(
+                                            cell.nextElementSibling.innerText || ''
+                                        );
+                                }
+                                const key = 'u' + m[1];
+                                if (lossOnly ? !isLoss : isLoss) return;
+                                const dst = isLoss ? losses : troops;
+                                if (qty > 0)
+                                    dst[key] = (dst[key] || 0) + qty;
+                            });
+                        });
+                        return {troops, losses};
+                    };
+                    const att = readUnits(
+                        '#attacker, .attacker, [class*="attacker" i], ' +
+                        'div.role.attacker', false
+                    );
+                    const def = readUnits(
+                        '#defender, .defender, [class*="defender" i], ' +
+                        'div.role.defender', false
+                    );
+                    // Coordinate dei villaggi nel titolo: link mappa.
+                    const klinks = [];
+                    document.querySelectorAll(
+                        'a[href*="karte.php?x="], a[href*="position_details.php"]'
+                    ).forEach(a => {
+                        const href = a.getAttribute('href') || '';
+                        const m = href.match(/[?&]x=([-\\d]+)&y=([-\\d]+)/);
+                        if (m) klinks.push([toInt(m[1]), toInt(m[2])]);
+                    });
+                    // Nome attaccante: link giocatore nel blocco attacker.
+                    let attackerName = '';
+                    const attRoot = document.querySelector(
+                        '#attacker, .attacker, [class*="attacker" i]'
+                    );
+                    const pl = attRoot && attRoot.querySelector(
+                        'a[href*="spieler.php"], a[href*="profile"]'
+                    );
+                    if (pl) attackerName = (pl.innerText || '').trim();
+                    // Bottino: icone risorse con quantita' nel corpo.
+                    const loot = {};
+                    const rmap = {
+                        'r1': 'wood', 'r2': 'clay',
+                        'r3': 'iron', 'r4': 'crop',
+                    };
+                    document.querySelectorAll(
+                        '[class*="r1"], [class*="r2"], ' +
+                        '[class*="r3"], [class*="r4"]'
+                    ).forEach(icon => {
+                        const cls = icon.getAttribute('class') || '';
+                        const m = cls.match(/\\br([1-4])\\b/);
+                        if (!m) return;
+                        const cell = icon.closest('td, a, li, div');
+                        if (!cell) return;
+                        const qty = num(cell.innerText || '');
+                        if (qty > 0)
+                            loot[rmap['r' + m[1]]] = Math.max(
+                                loot[rmap['r' + m[1]]] || 0, qty
+                            );
+                    });
+                    return {
+                        attacker_name: attackerName,
+                        attacker_troops: att.troops,
+                        attacker_losses: att.losses,
+                        defender_losses: def.losses,
+                        village_links: klinks,
+                        loot: loot,
+                    };
+                }
+                """
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                self._detail_fail_reason = "eval"
+                self._detail_fail_msg = "%s: %.140s" % (
+                    type(exc).__name__, str(exc)
+                )
+                data = None
+                try:
+                    await self.page.wait_for_load_state(
+                        "domcontentloaded", timeout=5000
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                await asyncio.sleep(0.4)
+        if not isinstance(data, dict):
+            if self._detail_fail_reason != "eval":
+                self._detail_fail_reason = "non_dict"
+            return None
+
+        links = data.get("village_links") or []
+        att_x = att_y = tgt_x = tgt_y = None
+        if len(links) >= 2:
+            # Nel titolo del report il primo link e' tipicamente il
+            # villaggio attaccante, il secondo il bersaglio.
+            att_x, att_y = int(links[0][0]), int(links[0][1])
+            tgt_x, tgt_y = int(links[-1][0]), int(links[-1][1])
+        elif links:
+            tgt_x, tgt_y = int(links[0][0]), int(links[0][1])
+        # Fallback: coordinate lette nel soggetto della riga lista.
+        if tgt_x is None:
+            row_coords = row.get("coords") or []
+            if row_coords:
+                tgt_x, tgt_y = int(row_coords[-1][0]), int(row_coords[-1][1])
+
+        att_losses = data.get("attacker_losses") or {}
+        def_losses = data.get("defender_losses") or {}
+        attacker_name = str(data.get("attacker_name") or "").strip()
+        if not attacker_name:
+            # Fallback: dal soggetto riga ("Juno attacca Pizzo") il
+            # primo token prima del verbo e' l'attaccante.
+            m_att = re.match(
+                r"^\s*(.+?)\s+(?:attacca|attacks|raida|raids|spia|"
+                r"rinforza|rifornisce)\b",
+                str(row.get("subject") or row.get("text") or ""),
+                re.IGNORECASE,
+            )
+            if m_att:
+                attacker_name = m_att.group(1).strip()
+        return {
+            "report_id": str(row.get("report_id") or ""),
+            "ts": time.time(),
+            "attacker": attacker_name,
+            "attacker_x": att_x,
+            "attacker_y": att_y,
+            "target_name": str(row.get("text") or "").split("(")[0].strip(),
+            "target_x": tgt_x,
+            "target_y": tgt_y,
+            "attacker_troops": {
+                str(k): safe_int(v)
+                for k, v in (data.get("attacker_troops") or {}).items()
+                if safe_int(v) > 0
+            },
+            "attacker_losses_total": sum(
+                safe_int(v) for v in att_losses.values()
+            ),
+            "defender_losses_total": sum(
+                safe_int(v) for v in def_losses.values()
+            ),
+            "loot": {
+                "wood": safe_int((data.get("loot") or {}).get("wood")),
+                "clay": safe_int((data.get("loot") or {}).get("clay")),
+                "iron": safe_int((data.get("loot") or {}).get("iron")),
+                "crop": safe_int((data.get("loot") or {}).get("crop")),
+            },
         }
 
     async def read_combat_reports(self, limit: int = 15) -> list[dict]:

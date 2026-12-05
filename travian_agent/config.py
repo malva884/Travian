@@ -47,6 +47,10 @@ class VillageConfig:
     name: str = ""
     role: str = "standard"          # hammer|defensive|croplog|feeder|standard
     target_village: str = ""        # chiave del villaggio che riceve il surplus (feeder)
+    # Destinatari multipli del surplus feeder (ordine = priorita').
+    # Se valorizzata prevale su target_village; il campo singolo resta
+    # il back-compat per i file di config precedenti.
+    target_villages: list[str] = field(default_factory=list)
     allowed_units: list[str] = field(default_factory=list)
     priority_units: list[str] = field(default_factory=list)
     # Priorita' edifici (Sprint 3+): stringhe legacy oppure step
@@ -112,7 +116,9 @@ class VillageConfig:
     reclaim_village_y: int | None = None
     # Riserva risorse: quantita' minima per tipo da non spendere/spedire
     # (0 = nessuna riserva, spec Impostazioni Avanzate Villaggio).
-    resource_keep: int = 0
+    # 0<x<1 = frazione della capienza storage (es. 0.25 = 25%);
+    # x>=1 = quantita' assoluta per risorsa.
+    resource_keep: float = 0.0
     feed_requested_resources: list[str] | None = None
 
     def __post_init__(self) -> None:
@@ -275,6 +281,18 @@ class DefenseConfig:
     mobilize_def_pct: float = 0.85       # quota del muro spedita in rinforzo
     min_home_defense_pct: float = 0.15   # guarnigione minima lasciata al donatore
     auto_recall_reinforce: bool = True   # rientro automatico dopo l'attacco
+    # --- Attacker Intelligence (profili nemici dai report difensivi) ---
+    attacker_intel_enabled: bool = True  # analisi report subiti -> profili attaccanti
+    # --- Wave Planner (strategia per-ondata: dodge del martello, snipe delle code) ---
+    # off = disattivato; advisory = produce solo piano/audit; auto = esegue anche
+    wave_planner_mode: str = "off"       # off|advisory|auto
+    snipe_window_seconds: int = 900      # gap max tra ondate per tentare lo snipe
+    snipe_max_wave_troops: int = 60      # wave con > N truppe visibili = non snipeabile
+    # Snipe veloce: annulla il movimento di fuga entro 90s dall'invio
+    # (dodge-return); le truppe invertono a mezza strada e rientrano a
+    # combattere la wave successiva. Fallback: giro completo + recall.
+    snipe_via_cancel: bool = True
+    snipe_cancel_delay_seconds: int = 8  # cancel N sec dopo l'impatto previsto
 
 
 @dataclass
@@ -420,6 +438,31 @@ def _normalize_feed_requested_resources(raw: object) -> list[str] | None:
             normalized.append(res_name)
     return normalized
 
+
+def _normalize_target_villages(
+    raw: object, fallback: object = ""
+) -> list[str]:
+    """Lista destinatari feeder; dedup case-insensitive, ordine = priorita'.
+
+    Accetta lista/tuple o stringa singola; se vuota ricade su
+    ``fallback`` (tipicamente ``target_village`` legacy).
+    """
+    src = raw if isinstance(raw, (list, tuple)) else []
+    items = list(src)
+    if not items and fallback:
+        items = [fallback]
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        s = str(item or "").strip()
+        key = s.lower()
+        if not s or key in seen:
+            continue
+        seen.add(key)
+        out.append(s)
+    return out
+
+
 def _parse_account_item(item: dict) -> Settings:
     """Costruisce un Settings da una voce di accounts.json."""
     return Settings(
@@ -540,6 +583,10 @@ def _parse_account_item(item: dict) -> Settings:
                                     name=str(cfg.get("name", key)),
                                     role=str(cfg.get("role", "standard")),
                                     target_village=str(cfg.get("target_village", "")),
+                                    target_villages=_normalize_target_villages(
+                                        cfg.get("target_villages"),
+                                        cfg.get("target_village"),
+                                    ),
                                     allowed_units=list(cfg.get("allowed_units") or cfg.get("priority_units") or []),
                                     priority_units=list(cfg.get("priority_units") or cfg.get("allowed_units") or []),
                                     building_focus=list(cfg.get("building_focus", [])),
@@ -587,7 +634,7 @@ def _parse_account_item(item: dict) -> Settings:
                                     reclaim_village_y=int(cfg["reclaim_village_y"])
                                     if cfg.get("reclaim_village_y") is not None
                                     else None,
-                                    resource_keep=int(
+                                    resource_keep=float(
                                         cfg.get("resource_keep", 0) or 0
                                     ),
                                     resource_weights={
@@ -750,6 +797,12 @@ def save_accounts(accounts: list[Settings], allow_empty: bool = False) -> None:
                 "mobilize_def_pct": acc.defense.mobilize_def_pct,
                 "min_home_defense_pct": acc.defense.min_home_defense_pct,
                 "auto_recall_reinforce": acc.defense.auto_recall_reinforce,
+                "attacker_intel_enabled": acc.defense.attacker_intel_enabled,
+                "wave_planner_mode": acc.defense.wave_planner_mode,
+                "snipe_window_seconds": acc.defense.snipe_window_seconds,
+                "snipe_max_wave_troops": acc.defense.snipe_max_wave_troops,
+                "snipe_via_cancel": acc.defense.snipe_via_cancel,
+                "snipe_cancel_delay_seconds": acc.defense.snipe_cancel_delay_seconds,
             },
             "replenishment_settings": {
                 "enabled": acc.replenishment.enabled,
@@ -780,7 +833,16 @@ def save_accounts(accounts: list[Settings], allow_empty: bool = False) -> None:
                 key: {
                     "name": cfg.name,
                     "role": cfg.role,
-                    "target_village": cfg.target_village,
+                    "target_village": cfg.target_village or (
+                        cfg.target_villages[0] if cfg.target_villages else ""
+                    ),
+                    "target_villages": (
+                        list(cfg.target_villages)
+                        if cfg.target_villages
+                        else (
+                            [cfg.target_village] if cfg.target_village else []
+                        )
+                    ),
                     "allowed_units": list(cfg.allowed_units),
                     "priority_units": list(cfg.priority_units),
                     "building_focus": list(cfg.building_focus),
@@ -810,7 +872,7 @@ def save_accounts(accounts: list[Settings], allow_empty: bool = False) -> None:
                     "max_crannies": int(cfg.max_crannies or 0),
                     "reclaim_village_x": cfg.reclaim_village_x,
                     "reclaim_village_y": cfg.reclaim_village_y,
-                    "resource_keep": int(cfg.resource_keep or 0),
+                    "resource_keep": float(cfg.resource_keep or 0),
                     "feed_requested_resources": (
                         list(cfg.feed_requested_resources)
                         if cfg.feed_requested_resources is not None
