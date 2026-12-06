@@ -907,10 +907,15 @@ class TravianParser:
                         return text;
                     };
 
-                    // Estrae (x, y) da un link mappa karte.php?x=..&y=.. dentro lo scope
+                    // Estrae (x, y) da un link mappa dentro lo scope:
+                    // karte.php?x=..&y=.. (classico) oppure /map?x=..&y=..
+                    // e position_details (nuova UI T4.6).
                     const parseKarteCoords = (scopeEl) => {
                         if (!scopeEl || !scopeEl.querySelectorAll) return null;
-                        const links = scopeEl.querySelectorAll('a[href*="karte.php"]');
+                        const links = scopeEl.querySelectorAll(
+                            'a[href*="karte"], a[href*="/map?x="], ' +
+                            'a[href*="position_details"]'
+                        );
                         for (const a of links) {
                             const href = a.href || a.getAttribute('href') || '';
                             const mx = href.match(/[?&]x=([-+]?\\d+)/);
@@ -919,6 +924,50 @@ class TravianParser:
                         }
                         return null;
                     };
+
+                    // Coordinate dal JSON 'viewData' del bootstrap React
+                    // (Travian.React.VillageBoxes.render): la lista compatta
+                    // T4.6 non espone (x|y) nel DOM, ma il bootstrap porta
+                    // {id, name, distance, x, y} per ogni villaggio.
+                    const bootstrapCoords = (() => {
+                        const out = {};
+                        const scan = (o) => {
+                            if (!o || typeof o !== 'object') return;
+                            if (Array.isArray(o)) { o.forEach(scan); return; }
+                            if (o.id != null && typeof o.x === 'number'
+                                && typeof o.y === 'number' && o.name
+                                && (typeof o.distance === 'number'
+                                    || o.loyalty != null || o.tribeId != null)) {
+                                out[String(o.id)] = { x: o.x, y: o.y };
+                            }
+                            for (const k in o) scan(o[k]);
+                        };
+                        for (const s of document.querySelectorAll('script')) {
+                            const t = s.textContent || '';
+                            const vi = t.indexOf('viewData:');
+                            if (vi < 0) continue;
+                            const start = t.indexOf('{', vi);
+                            if (start < 0) continue;
+                            // Brace-matching consapevole delle stringhe.
+                            let depth = 0, inStr = false, esc = false, end = -1;
+                            for (let i = start; i < t.length; i++) {
+                                const c = t[i];
+                                if (inStr) {
+                                    if (esc) esc = false;
+                                    else if (c === '\\\\') esc = true;
+                                    else if (c === '"') inStr = false;
+                                    continue;
+                                }
+                                if (c === '"') inStr = true;
+                                else if (c === '{') depth++;
+                                else if (c === '}' && --depth === 0) { end = i; break; }
+                            }
+                            if (end <= start) continue;
+                            try { scan(JSON.parse(t.slice(start, end + 1))); }
+                            catch (e) { /* JSON parziale: ignora */ }
+                        }
+                        return out;
+                    })();
 
                     // Chiudi eventuali modali/banner di benvenuto che oscurano i dati
                     try {
@@ -948,8 +997,12 @@ class TravianParser:
 
                             const nameEl = entry.querySelector('.name, .villageName, .entryName, label, .headline') || linkEl || entry;
                             const rawText = nameEl?.innerText || nameEl?.textContent || entry.innerText || '';
-                            const coordMatch = rawText.match(coordRe);
+                            // (x|y) nel .name, altrimenti nell'intera entry
+                            // (le coordinate possono stare in un fratello).
+                            const coordMatch = rawText.match(coordRe)
+                                || (entry.innerText || '').match(coordRe);
                             const karteCoords = coordMatch ? null : parseKarteCoords(entry);
+                            const bc = bootstrapCoords[vid] || null;
                             let nameText = cleanVillageName(rawText);
 
                             const isActive = entry.classList.contains('active') || linkEl?.classList.contains('active') || entry.getAttribute('aria-current') === 'true';
@@ -962,8 +1015,8 @@ class TravianParser:
                                     url: finalUrl,
                                     village_id: vid,
                                     is_active: isActive,
-                                    x: coordMatch ? toInt(coordMatch[1]) : (karteCoords ? karteCoords[0] : null),
-                                    y: coordMatch ? toInt(coordMatch[2]) : (karteCoords ? karteCoords[1] : null)
+                                    x: coordMatch ? toInt(coordMatch[1]) : (karteCoords ? karteCoords[0] : (bc ? bc.x : null)),
+                                    y: coordMatch ? toInt(coordMatch[2]) : (karteCoords ? karteCoords[1] : (bc ? bc.y : null))
                                 });
                             }
                         });
@@ -982,17 +1035,19 @@ class TravianParser:
                             seenIds.add(vid);
                             const nameEl = el.querySelector('.name, .villageName') || el;
                             const rawText = nameEl?.innerText || nameEl?.textContent || '';
-                            const coordMatch = rawText.match(coordRe);
                             const karteScope = el.closest('li, tr, .entry, .listEntry, [data-did]') || el;
+                            const coordMatch = rawText.match(coordRe)
+                                || (karteScope.innerText || '').match(coordRe);
                             const karteCoords = coordMatch ? null : parseKarteCoords(karteScope);
+                            const bc = bootstrapCoords[vid] || null;
                             let nameText = cleanVillageName(rawText);
                             list.push({
                                 name: nameText && nameText !== 'Villaggio' ? nameText : `Villaggio_${vid}`,
                                 url: href || `dorf1.php?newdid=${vid}`,
                                 village_id: vid,
                                 is_active: el.classList.contains('active'),
-                                x: coordMatch ? toInt(coordMatch[1]) : (karteCoords ? karteCoords[0] : null),
-                                y: coordMatch ? toInt(coordMatch[2]) : (karteCoords ? karteCoords[1] : null)
+                                x: coordMatch ? toInt(coordMatch[1]) : (karteCoords ? karteCoords[0] : (bc ? bc.x : null)),
+                                y: coordMatch ? toInt(coordMatch[2]) : (karteCoords ? karteCoords[1] : (bc ? bc.y : null))
                             });
                         }
                     });

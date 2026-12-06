@@ -1,0 +1,24 @@
+{
+  "captured_at": "2026-12-05T23:34:37+00:00",
+  "host": "ts30.x3.europe.travian.com",
+  "url": "https://ts30.x3.europe.travian.com/building?id=25&newdid=45065",
+  "error_code": "ACADEMY_WRONG_GID",
+  "village_id": 45065,
+  "slot_id": 25,
+  "expected_gid": 22,
+  "detected_gid": 25,
+  "dedup_key": "ACADEMY_WRONG_GID:25",
+  "profile_version": 1,
+  "profile_calibrations": 5,
+  "routing_mode": "modern",
+  "empty_slot_gids": [
+    null,
+    -1,
+    0
+  ],
+  "expected": {
+    "dom_gid": 25,
+    "url_is_building": true,
+    "slot_url_match": true
+  }
+}

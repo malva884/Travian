@@ -2989,9 +2989,117 @@ class ActionExecutor:
                 for r, v in capped_resources.items()
                 if int(v or 0) > 0
             }
+            # Ogni risorsa NON prevista deve valere 0: il gioco puo'
+            # ri-precompilare i campi dopo l'azzeramento iniziale (AJAX
+            # autocomplete) e il controllo sui soli campi previsti non
+            # lo rilevava -> legno extra spedito a ogni invio.
             mismatch = any(
-                matched.get(r, 0) != v for r, v in intended.items()
+                matched.get(r, 0)
+                != int(capped_resources.get(r, 0) or 0)
+                for r in _rtype_keys
             ) or bool(extra_filled)
+            if mismatch:
+                # Auto-correzione una tantum: azzera tutti i campi e
+                # riscrivi il solo carico previsto, poi rileggi. Se il
+                # DOM e' ancora incoerente si abortisce come sotto.
+                try:
+                    await page.evaluate(
+                        _JS_MARKET_QTY_INPUTS + """
+                        (res) => {
+                            const scope = document.querySelector(
+                                '[data-tts-sendform="1"]'
+                            );
+                            if (!scope) return;
+                            for (const inp of findQtyInputs()) {
+                                if (!scope.contains(inp) || inp.disabled)
+                                    continue;
+                                inp.value = '';
+                                inp.dispatchEvent(
+                                    new Event('input', {bubbles: true})
+                                );
+                                inp.dispatchEvent(
+                                    new Event('change', {bubbles: true})
+                                );
+                            }
+                            const nameMap = {
+                                wood: 'lumber', clay: 'clay',
+                                iron: 'iron', crop: 'crop'
+                            };
+                            const idxMap = {
+                                wood: 'r1', clay: 'r2',
+                                iron: 'r3', crop: 'r4'
+                            };
+                            for (const [k, v] of Object.entries(res)) {
+                                const num = parseInt(v, 10);
+                                if (!num || num <= 0) continue;
+                                const n1 = nameMap[k], n2 = idxMap[k];
+                                const inp = Array.from(
+                                    scope.querySelectorAll('input')
+                                ).find(i => !i.disabled &&
+                                    [i.name, i.id].some(
+                                        a => a === n1 || a === n2
+                                    ));
+                                if (inp) {
+                                    inp.value = String(num);
+                                    inp.dispatchEvent(new Event(
+                                        'input', {bubbles: true}
+                                    ));
+                                    inp.dispatchEvent(new Event(
+                                        'change', {bubbles: true}
+                                    ));
+                                }
+                            }
+                        }
+                        """,
+                        capped_resources,
+                    )
+                    actual_qty = await page.evaluate(
+                        _JS_MARKET_QTY_INPUTS + """
+                        () => {
+                            const scope = document.querySelector(
+                                '[data-tts-sendform="1"]'
+                            );
+                            if (!scope) return null;
+                            const out = [];
+                            for (const inp of findQtyInputs()) {
+                                if (!scope.contains(inp) || inp.disabled)
+                                    continue;
+                                const v = parseInt(
+                                    String(inp.value || '')
+                                        .replace(/[^0-9]/g, ''), 10
+                                ) || 0;
+                                out.push({
+                                    key: ((inp.name || '') + ' ' +
+                                        (inp.id || ''))
+                                        .toLowerCase().trim(),
+                                    value: v,
+                                });
+                            }
+                            return out;
+                        }
+                        """
+                    )
+                except Exception:  # noqa: BLE001
+                    actual_qty = None
+                matched = {r: 0 for r in _rtype_keys}
+                extra_filled = []
+                for item in actual_qty or []:
+                    _k = str((item or {}).get("key") or "")
+                    _v = int((item or {}).get("value") or 0)
+                    _hit = None
+                    for r, keys in _rtype_keys.items():
+                        if any(t in _k.split() for t in keys):
+                            _hit = r
+                            break
+                    if _hit:
+                        matched[_hit] += _v
+                    elif _v > 0:
+                        extra_filled.append({"key": _k, "value": _v})
+                mismatch = any(
+                    matched.get(r, 0)
+                    != int(capped_resources.get(r, 0) or 0)
+                    for r in _rtype_keys
+                ) or bool(extra_filled)
             if mismatch:
                 dump_note = ""
                 try:
@@ -3059,7 +3167,22 @@ class ActionExecutor:
             shipments_before = -1
 
         # 5. CONFERMA FINALE: Clic sul pulsante verde "Invia risorse" in fondo alla sezione
-        send_buttons = [f"{send_scope} {s}" for s in selectors.MARKET_SEND_BUTTON] + selectors.MARKET_SEND_BUTTON
+        # I bottoni slider (+, -, fillup) nel form moderno hanno classe .green:
+        # non usare selettori generici (es. button.green) perche' aggancerebbero il '+'
+        # del legno aggiungendo 1500 di legno non previsto ad ogni invio.
+        send_buttons = [
+            f"{send_scope} button.send",
+            f"{send_scope} button[type='submit']",
+            f"{send_scope} button:has-text('Invia risorse')",
+            f"{send_scope} button:has-text('Send resources')",
+            f"{send_scope} input[type='submit']",
+            "button.send",
+            "button[type='submit']",
+            "button:has-text('Invia risorse')",
+            "button:has-text('Send resources')",
+            "input[type='submit']",
+            "#enabledButton",
+        ]
         clicked_send = await self._click_first(
             page, send_buttons, profile_key="market_send_button"
         )
@@ -4195,15 +4318,28 @@ class ActionExecutor:
         await sleep_human(
             self.settings.action_delay_min, self.settings.action_delay_max
         )
-        if await self._click_first(page, selectors.TRAIN_SUBMIT, timeout_ms=2000):
-            await sleep_human(1.0, 2.0)
+        submit_state = await self._training_submit(page, [input_name])
+        if submit_state == "confirmed":
             logger.info(
-                "Addestramento %d colono/i avviato nello slot %s (villaggio %s)",
+                "Addestramento %d colono/i avviato nello slot %s "
+                "(villaggio %s)",
                 missing, expansion_slot, village_id,
             )
             return ActionResult(
                 True,
-                f"addestramento di {missing} colono/i avviato (slot {expansion_slot})",
+                f"addestramento di {missing} colono/i avviato "
+                f"(slot {expansion_slot})",
+            )
+        if submit_state == "unconfirmed":
+            logger.warning(
+                "Submit coloni NON confermato nello slot %s (villaggio %s)",
+                expansion_slot, village_id,
+            )
+            await self._dump_train_debug(expansion_slot, village_id)
+            return ActionResult(
+                False,
+                "submit addestramento coloni non confermato "
+                f"(slot {expansion_slot})",
             )
 
         return ActionResult(False, "errore invio form addestramento coloni")
@@ -5087,21 +5223,35 @@ class ActionExecutor:
                             self.settings.action_delay_min,
                             self.settings.action_delay_max,
                         )
-                        if await self._click_first(
-                            page, selectors.TRAIN_SUBMIT, timeout_ms=2000
-                        ):
-                            await sleep_human(1.0, 2.0)
-                            logger.info(
-                                "Addestramento avviato: %s x '%s' nello slot %s "
-                                "(villaggio %s)",
-                                quantity,
-                                unit_label or input_name,
-                                trainer_slot,
-                                village_id,
+                        submit_state = await self._training_submit(
+                            page, [input_name]
+                        )
+                        if submit_state != "no_button":
+                            if submit_state == "confirmed":
+                                logger.info(
+                                    "Addestramento avviato: %s x '%s' nello "
+                                    "slot %s (villaggio %s)",
+                                    quantity,
+                                    unit_label or input_name,
+                                    trainer_slot,
+                                    village_id,
+                                )
+                                return ActionResult(
+                                    True,
+                                    f"addestramento avviato: {quantity} unita' "
+                                    f"(slot {trainer_slot})",
+                                )
+                            logger.warning(
+                                "Submit addestramento NON confermato nello "
+                                "slot %s (villaggio %s): coda non comparsa",
+                                trainer_slot, village_id,
+                            )
+                            await self._dump_train_debug(
+                                trainer_slot, village_id
                             )
                             return ActionResult(
-                                True,
-                                f"addestramento avviato: {quantity} unita' "
+                                False,
+                                "submit addestramento non confermato "
                                 f"(slot {trainer_slot})",
                             )
                     except Exception as exc:  # noqa: BLE001
@@ -5221,14 +5371,13 @@ class ActionExecutor:
             filled_ok = False
             slot_trained: list[str] = []
             slot_spent: dict[str, int] = {}
+            submitted_fills: list[tuple[str, int]] = []
             for input_name, qty, label in fills:
                 try:
                     await page.locator(
                         f"input[name='{input_name}']"
                     ).first.fill(str(qty), timeout=2000)
-                    remaining[input_name] = remaining.get(input_name, 0) - qty
-                    if remaining[input_name] <= 0:
-                        remaining.pop(input_name, None)
+                    submitted_fills.append((input_name, qty))
                     slot_trained.append(f"{qty}x {label}")
                     for key, ucost in (costs_by_input.get(input_name) or {}).items():
                         slot_spent[key] = slot_spent.get(key, 0) + (
@@ -5248,16 +5397,36 @@ class ActionExecutor:
                 self.settings.action_delay_min,
                 self.settings.action_delay_max,
             )
-            if await self._click_first(page, selectors.TRAIN_SUBMIT, timeout_ms=2000):
-                await sleep_human(1.0, 2.0)
+            submit_state = await self._training_submit(
+                page, [name for name, _qty, _lbl in fills]
+            )
+            if submit_state == "confirmed":
                 trained.extend(slot_trained)
                 for key, amount in slot_spent.items():
                     spent[key] = spent.get(key, 0) + amount
+                for name, qty in submitted_fills:
+                    left = remaining.get(name, 0) - qty
+                    if left <= 0:
+                        remaining.pop(name, None)
+                    else:
+                        remaining[name] = left
                 logger.info(
                     "Replenishment: addestramento avviato nello slot %s "
                     "(villaggio %s): %s",
                     trainer_slot, village_id, ", ".join(slot_trained),
                 )
+            else:
+                logger.warning(
+                    "Replenishment: submit addestramento %s nello slot %s "
+                    "(villaggio %s): %s — unita' NON conteggiate",
+                    submit_state, trainer_slot, village_id,
+                    ", ".join(slot_trained),
+                )
+                await self._dump_train_debug(trainer_slot, village_id)
+                if submit_state == "unconfirmed":
+                    # Il POST potrebbe essere partito: non ritentare gli
+                    # stessi input su altri edifici (rischio doppio invio).
+                    break
 
         if trained:
             return ActionResult(
@@ -5554,9 +5723,21 @@ class ActionExecutor:
         await sleep_human(
             self.settings.action_delay_min, self.settings.action_delay_max
         )
-        if not await self._click_first(page, selectors.TRAIN_SUBMIT, timeout_ms=2000):
+        submit_state = await self._training_submit(page)
+        if submit_state == "no_button":
             return ActionResult(False, "pulsante di addestramento non trovato")
-        await sleep_human(1.0, 2.0)
+
+        if submit_state != "confirmed":
+            logger.warning(
+                "Submit addestramento NON confermato nello slot %s "
+                "(villaggio %s): coda non comparsa",
+                trainer_slot, village_id,
+            )
+            await self._dump_train_debug(trainer_slot, village_id)
+            return ActionResult(
+                False,
+                f"submit addestramento non confermato (slot {trainer_slot})",
+            )
 
         logger.info(
             "Addestramento avviato nello slot %s (villaggio %s)",
@@ -5564,6 +5745,249 @@ class ActionExecutor:
             village_id,
         )
         return ActionResult(True, f"addestramento avviato (slot {trainer_slot})")
+
+    async def _training_submit_confirmed(
+        self,
+        page,
+        input_names: list[str] | None = None,
+        require_queue: bool = False,
+    ) -> bool:
+        """Verifica post-submit: la coda addestramento e' comparsa?
+
+        Un click riuscito NON basta: se il submit ha colpito il pulsante
+        sbagliato (es. 'migliora edificio' su build.php) o il server ha
+        rifiutato il form, la coda resta vuota e l'azione sarebbe un
+        falso positivo EXECUTED.
+        Prove accettate: una riga 'in addestramento' con icona unit uN
+        negli scope della coda, oppure — solo se ``require_queue`` e'
+        False — tutti gli input appena compilati risultano svuotati
+        (form ricaricato). Il fallback va disattivato quando il server
+        puo' rifiutare il POST azzerando comunque gli input.
+        """
+        try:
+            names = [str(n) for n in (input_names or []) if n]
+            result = await page.evaluate(
+                """
+                ([names, requireQueue]) => {
+                    // Errore esplicito del server = invio rifiutato.
+                    const err = document.querySelector(
+                        '.error, .alert-error, .notification.error, ' +
+                        '.msg.error, [class*="error" i]'
+                    );
+                    if (err && /risors|resource|error|errore|fehler/i
+                        .test(err.innerText || '')) {
+                        return false;
+                    }
+                    // 1) Righe 'in addestramento': icone uN dentro gli
+                    //    scope della coda del trainer.
+                    const scopes = Array.from(document.querySelectorAll(
+                        'table.under_progress, .under_progress, #training, ' +
+                        '.training_list, .troopTraining, ' +
+                        '#build form + table'
+                    ));
+                    for (const scope of scopes) {
+                        if (scope.querySelector(
+                            'img.unit, span.unit, i.unit, a.unit, ' +
+                            '[class*="unit u"], [class*="unit_"], ' +
+                            '[class~="u1"], [class~="u2"], [class~="u3"], ' +
+                            '[class~="u4"], [class~="u5"], [class~="u6"], ' +
+                            '[class~="u7"], [class~="u8"], [class~="u9"], ' +
+                            '[class~="u10"], [class~="u11"], ' +
+                            '[class~="u12"], [class~="u13"], ' +
+                            '[class~="u14"], [class~="u15"], ' +
+                            '[class~="u16"], [class~="u17"], ' +
+                            '[class~="u18"], [class~="u19"], ' +
+                            '[class~="u20"], [class~="u21"], ' +
+                            '[class~="u22"], [class~="u23"], ' +
+                            '[class~="u24"], [class~="u25"], ' +
+                            '[class~="u26"], [class~="u27"], ' +
+                            '[class~="u28"], [class~="u29"], ' +
+                            '[class~="u30"], [class~="u40"]'
+                        )) {
+                            return true;
+                        }
+                    }
+                    // 2) Fallback (opzionale): gli input compilati
+                    //    sono stati svuotati dal reload del form.
+                    if (requireQueue) return false;
+                    let seen = false;
+                    for (const n of names) {
+                        const inp = document.querySelector(
+                            'input[name="' + n + '"]'
+                        );
+                        if (!inp) continue;
+                        seen = true;
+                        const v = String(inp.value || '').trim();
+                        if (v && v !== '0') return false;
+                    }
+                    if (seen) return true;
+                    return false;
+                }
+                """,
+                [names, require_queue],
+            )
+            return bool(result)
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _training_inputs_still_filled(
+        self, page, input_names: list[str] | None = None
+    ) -> bool:
+        """True se almeno un input tN conserva un valore > 0.
+
+        Se dopo il click gli input restano valorizzati e la pagina non
+        ha navigato, il submit e' stato intercettato dal JS senza
+        produrre il POST (osservato su ts30/T4.6: 'Addestra' cliccato,
+        input ancora pieni, nessuna coda). Senza nomi, controlla tutti
+        gli input[name^='t'].
+        """
+        try:
+            names = [str(n) for n in (input_names or []) if n]
+            return bool(await page.evaluate(
+                """
+                (names) => {
+                    const sels = names.length
+                        ? names.map(n => 'input[name="' + n + '"]')
+                        : ["input[name^='t']"];
+                    return sels.some(sel => Array.from(
+                        document.querySelectorAll(sel)
+                    ).some(i => {
+                        const v = String(i.value || '').trim();
+                        return v !== '' && v !== '0';
+                    }));
+                }
+                """,
+                names,
+            ))
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _submit_training_form(self, page) -> bool:
+        """Submit nativo del form addestramento.
+
+        Fallback quando il click sul bottone viene intercettato dal JS
+        senza produrre il POST: invia il form come un browser senza JS,
+        re-iniettando il parametro del bottone (s1=ok) che
+        ``form.submit()`` non include automaticamente.
+        """
+        try:
+            return bool(await page.evaluate(
+                """
+                () => {
+                    const form = document.querySelector(
+                        "form[name='snd'], form:has(input[name^='t'])"
+                    );
+                    if (!form) return false;
+                    const btn = form.querySelector(
+                        "button[type='submit'], input[type='submit']"
+                    );
+                    if (btn && btn.name && !form.querySelector(
+                        "[name='" + btn.name + "']"
+                    )) {
+                        const h = document.createElement('input');
+                        h.type = 'hidden';
+                        h.name = btn.name;
+                        h.value = btn.value || 'ok';
+                        form.appendChild(h);
+                    }
+                    form.submit();
+                    return true;
+                }
+                """
+            ))
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _training_submit(
+        self,
+        page,
+        input_names: list[str] | None = None,
+        timeout_ms: int = 2000,
+    ) -> str:
+        """Submit del form addestramento con conferma coda.
+
+        Ritorna:
+        - 'confirmed': la coda e' comparsa dopo il submit;
+        - 'unconfirmed': submit tentato ma coda non rilevata — il POST
+          potrebbe comunque essere partito (non ritentare a cuor leggero);
+        - 'no_button': nessun pulsante submit trovato/cliccabile.
+
+        Su T4.6 il click su 'Addestra' puo' essere intercettato dal JS
+        senza produrre il POST (gli input restano valorizzati, nessuna
+        navigazione): in quel caso forza il submit nativo del form e
+        riverifica.
+        """
+        names = [str(n) for n in (input_names or []) if n]
+        # Il banner cookie puo' coprire il pulsante submit: chiudilo.
+        try:
+            for txt in ("Reject all", "Accept all", "Accetta"):
+                banner_btn = page.locator(
+                    f"button:has-text('{txt}')"
+                ).first
+                if await banner_btn.is_visible(timeout=400):
+                    await banner_btn.click(timeout=1200)
+                    await sleep_human(0.3, 0.6)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+        if not await self._click_first(
+            page, selectors.TRAIN_SUBMIT, timeout_ms=timeout_ms
+        ):
+            return "no_button"
+        # La navigazione del POST puo' completare qualche secondo dopo
+        # il click/submit: poll della coda invece di un singolo check.
+        if await self._confirm_queue_with_retry(page, names):
+            return "confirmed"
+        if not await self._training_inputs_still_filled(page, names):
+            # Pagina ricaricata senza coda: il POST e' partito ed e'
+            # stato rifiutato (o il form era vuoto). Niente da ritentare.
+            return "unconfirmed"
+        # Click intercettato dal JS: il POST non e' mai partito.
+        # Forza il submit nativo del form e attendi la navigazione.
+        await self._submit_training_form(page)
+        if await self._confirm_queue_with_retry(page, names, attempts=8):
+            return "confirmed"
+        return "unconfirmed"
+
+    async def _confirm_queue_with_retry(
+        self,
+        page,
+        input_names: list[str] | None = None,
+        attempts: int = 4,
+    ) -> bool:
+        """Poll della verifica coda post-submit.
+
+        Il reload del POST puo' atterrare 1-3s dopo il click/submit
+        (visto su ts30: check 'unconfirmed' ma dump ~0.5s dopo con coda
+        gia' popolata). Riprova con wait_for_load_state ad ogni giro.
+        """
+        for _ in range(max(1, attempts)):
+            try:
+                await page.wait_for_load_state(
+                    "domcontentloaded", timeout=2500
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            if await self._training_submit_confirmed(
+                page, input_names, require_queue=True
+            ):
+                return True
+            await sleep_human(0.6, 1.0)
+        return False
+
+    async def _dump_train_debug(
+        self, trainer_slot: int, village_id: int
+    ) -> None:
+        """Screenshot + HTML della pagina trainer dopo un submit non
+        confermato (stesso scopo di _dump_raid_debug)."""
+        try:
+            stamp = time.strftime("%H%M%S")
+            await self.browser.dump_debug(
+                f"train_submit_fail_s{trainer_slot}_v{village_id}_{stamp}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Dump HTML addestramento fallito: %s", exc)
 
     async def _click_first(
         self,
@@ -5593,6 +6017,9 @@ class ActionExecutor:
                     continue
                 disabled = await locator.get_attribute("disabled", timeout=timeout_ms)
                 css_class = (await locator.get_attribute("class", timeout=timeout_ms)) or ""
+                if profile_key == "market_send_button":
+                    if any(k in css_class for k in ["plus", "minus", "fillup"]):
+                        continue
                 if disabled is None and "disabled" not in css_class:
                     await locator.click(timeout=timeout_ms)
                     if profile_key and _idx > 0:

@@ -60,6 +60,11 @@ _RES_KEYS = ("wood", "clay", "iron", "crop")
 SETTLER_UNITS = ("t10", "t20", "t30")
 SETTLERS_REQUIRED = 3
 
+# Margine applicato al costo stimato del prossimo upgrade riservato alla
+# caserma: ``field_upgrade_cost`` ha tolleranza ~+-5%, il 10% copre gli
+# arrotondamenti reali dei contratti.
+_UPGRADE_RESERVE_MARGIN = 1.10
+
 
 def settler_reserve() -> dict[str, int]:
     """Riserva risorse anti-saturazione: ``3 x Costo Colono``.
@@ -79,6 +84,45 @@ def settler_reserve() -> dict[str, int]:
                 reserve.get(res, 0), SETTLERS_REQUIRED * int(cost.get(res, 0) or 0)
             )
     return reserve
+
+
+def pending_upgrade_reserve(
+    pending: object,
+    res: object,
+) -> dict[str, int]:
+    """Costo stimato del prossimo upgrade da riservare alla caserma.
+
+    Restituisce ``{wood, clay, iron, crop}`` col costo del prossimo step
+    della Coda Prioritaria Edifici: la caserma truppa solo il surplus
+    oltre questa riserva, cosi' la crescita non resta mai senza risorse
+    (sync caserma <-> builder anche con ``skip_while_building`` off).
+
+    - Campi risorsa: stima ``field_upgrade_cost(gid, target_level)``.
+    - Edifici interni: nessuna tabella costi statica — proxy = massimo
+      fra i costi stimati dei 4 tipi di campo allo stesso ``target_level``
+      (stesso ordine di grandezza di un upgrade a quel livello).
+    """
+    if pending is None:
+        return {}
+    level = int(getattr(pending, "target_level", 0) or 0)
+    if level <= 0:
+        return {}
+    try:
+        from .builder import _FIELD_COST_BASE, field_upgrade_cost
+    except Exception:  # noqa: BLE001
+        return {}
+    if getattr(pending, "is_resource_field", False):
+        gids = [int(getattr(pending, "gid", 0) or 0)]
+    else:
+        gids = list(_FIELD_COST_BASE.keys())
+    out = {k: 0 for k in _RES_KEYS}
+    for gid in gids:
+        est = field_upgrade_cost(gid, level)
+        if not est:
+            continue
+        for idx, key in enumerate(_RES_KEYS):
+            out[key] = max(out[key], int(est[idx] * _UPGRADE_RESERVE_MARGIN))
+    return out
 
 
 def _troop_costs() -> dict[str, dict[str, int]]:
@@ -536,6 +580,16 @@ class TroopReplenishmentManager:
         cfg = settings.replenishment
         res = state.resources
 
+        # Prossimo upgrade della Coda Prioritaria Edifici: il suo costo
+        # stimato entra in reserve piu' sotto — la caserma spende solo il
+        # surplus e la crescita non resta mai senza risorse.
+        try:
+            from .builder import select_upgrade  # no cicli a import
+
+            pending = select_upgrade(state, settings)
+        except Exception:  # noqa: BLE001
+            pending = None
+
         # Priorita' alle code di sviluppo economico
         if cfg.skip_while_building and (
             state.resource_queue() or state.interior_queue()
@@ -552,24 +606,17 @@ class TroopReplenishmentManager:
         # planner ha un upgrade Storage / Grain Safety / Bootstrap che non
         # e' ancora partito (tipicamente per mancanza di risorse), la
         # caserma non deve drenare il budget che serve a sbloccarlo.
-        if cfg.skip_while_building:
-            try:
-                from .builder import select_upgrade  # no cicli a import
-
-                pending = select_upgrade(state, settings)
-            except Exception:  # noqa: BLE001
-                pending = None
-            if pending is not None and pending.kind in (
-                "storage", "grain_safety", "bootstrap",
-            ):
-                logger.debug(
-                    "[%s] Replenishment: upgrade prioritario pendente in "
-                    "'%s' (%s) — addestramento sospeso",
-                    self.account_id,
-                    village_name,
-                    pending.kind,
-                )
-                return {}, "pending_upgrade", {"kind": pending.kind}
+        if cfg.skip_while_building and pending is not None and (
+            pending.kind in ("storage", "grain_safety", "bootstrap")
+        ):
+            logger.debug(
+                "[%s] Replenishment: upgrade prioritario pendente in "
+                "'%s' (%s) — addestramento sospeso",
+                self.account_id,
+                village_name,
+                pending.kind,
+            )
+            return {}, "pending_upgrade", {"kind": pending.kind}
 
         # Grain Safety Net: usa il bilancio netto ufficiale letto da
         # production.php (crop_balance). None = dato non letto: si ripiega
@@ -686,6 +733,24 @@ class TroopReplenishmentManager:
                 self.account_id,
                 village_name,
                 reserve,
+            )
+
+        # Sync caserma <-> Coda Prioritaria Edifici (vale anche con
+        # skip_while_building off): il costo stimato del prossimo upgrade
+        # non e' spendibile — le truppe usano solo il surplus.
+        up_res = pending_upgrade_reserve(pending, res)
+        if up_res:
+            for k, v in up_res.items():
+                reserve[k] = max(reserve.get(k, 0), v)
+            logger.debug(
+                "[%s] Replenishment: riserva upgrade '%s' (%s lv.%d) "
+                "in '%s': %s",
+                self.account_id,
+                pending.kind,
+                pending.name,
+                pending.target_level,
+                village_name,
+                up_res,
             )
 
         budget = {

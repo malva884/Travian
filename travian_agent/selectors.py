@@ -152,11 +152,12 @@ MARKET_TARGET_SUGGESTION: list[str] = [
     # cliccarla naviga verso quel villaggio e cambia il contesto attivo.
 ]
 MARKET_SEND_BUTTON: list[str] = [
+    "button.send",
     "button:has-text('Invia risorse')",
     "button:has-text('Send resources')",
     "button[type='submit']",
     "input[type='submit']",
-    "button.green",
+    "button[type='submit'].green",
     "#enabledButton",
 ]
 # Seconda pagina di conferma invio (T4.x mostra un riepilogo prima dello smistamento)
@@ -383,24 +384,29 @@ TRAIN_MAX_LINKS: list[str] = [
     ".innerTrainUnitBox a[href*='javascript']",
     ".trainUnits .max",
 ]
+# Submit del form addestramento. I selettori scopati sul form che
+# contiene gli input tN vengono prima: su build.php?id=N esistono altri
+# submit 'verdi' (es. 'migliora edificio') che producono falsi positivi
+# (click riuscito ma coda vuota).
 TRAIN_SUBMIT: list[str] = [
-    "button[type='submit']",
-    "input[type='submit']",
+    "form:has(input[name^='t']) button[type='submit']",
+    "form:has(input[name^='t']) input[type='submit']",
+    "form:has(input[name^='t']) input[type='image']",
+    "form:has(input[name^='t']) button.startTraining",
+    "form:has(input[name^='t']) button.train",
+    "form:has(input[name^='t']) button.green",
+    "form:has(input[name^='t']) #s1",
+    ".trainUnits button[type='submit']",
+    ".trainUnits button",
     "button.startTraining",
     "button.train",
-    "button.textButtonV1",
-    "button.green[type='submit']",
-    "button.green",
-    "form[name='snd'] button",
+    "form[name='snd'] button[type='submit']",
     "form[name='snd'] input[type='submit']",
     "form[name='snd'] input[type='image']",
-    ".trainUnits button",
-    "button.build",
-    "#s1",
+    "button.green[type='submit']",
     "button[value*='train' i]",
     "button[value*='addestr' i]",
     "button[value*='ausbilden' i]",
-    ".action button",
 ]
 
 # Campi risorse nel dorf1 (slot 1-18) ed edifici nel dorf2 (slot 19-40)

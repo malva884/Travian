@@ -87,20 +87,92 @@ def _upgradeable_fields(state: GameState, fields: list[Field]) -> list[Field]:
 
 
 _RES_NAMES: tuple[str, ...] = ("legno", "argilla", "ferro", "grano")
+_RES_KEYS: tuple[str, ...] = ("wood", "clay", "iron", "crop")
 
 
-def _field_upgrade_affordable(state: GameState, f: Field) -> bool:
-    """True se lo stock copre il costo stimato del prossimo livello."""
+def _reserve_floors(state: GameState, settings: Settings) -> dict[str, int]:
+    """Pavimento `resource_keep` per risorsa: {} se non configurato.
+
+    Semantica allineata a `expansion._keep_floor` (Impostazioni Avanzate
+    Villaggio): ``0 < keep < 1`` = frazione della capienza storage
+    (magazzino per legno/argilla/ferro, granaio per il grano),
+    ``keep >= 1`` = quantita' assoluta, ``0`` = nessuna riserva.
+    Sotto questo pavimento il builder non spende: le risorse restano
+    intoccabili, come gia' avviene per FEEDER_PUSH e replenishment.
+    """
+    vcfg = settings.village_config_for(state.village_name, state.village_id)
+    keep = float(getattr(vcfg, "resource_keep", 0) or 0)
+    if keep <= 0:
+        return {}
+    res = state.resources
+    wh = int(res.warehouse_capacity or 0)
+    gr = int(res.granary_capacity or 0)
+    if keep < 1:
+        fl_wh, fl_gr = int(wh * keep), int(gr * keep)
+    else:
+        fl_wh = fl_gr = int(keep)
+    return {"wood": fl_wh, "clay": fl_wh, "iron": fl_wh, "crop": fl_gr}
+
+
+def _stock_after_reserve(
+    state: GameState, settings: Settings
+) -> dict[str, int]:
+    """Stock spendibile dal builder: giacenza meno il pavimento keep."""
+    res = state.resources
+    floors = _reserve_floors(state, settings)
+    return {
+        k: max(
+            0,
+            int(getattr(res, k, 0) or 0) - int(floors.get(k, 0)),
+        )
+        for k in _RES_KEYS
+    }
+
+
+def _field_upgrade_affordable(
+    state: GameState, f: Field, settings: Settings
+) -> bool:
+    """True se lo stock al netto di `resource_keep` copre il costo stimato."""
     cost = builder.field_upgrade_cost(builder.field_gid(f), f.level + 1)
     if cost is None:
         return True  # tabella non applicabile: non bloccare il campo
-    res = state.resources
-    return (
-        res.wood >= cost[0]
-        and res.clay >= cost[1]
-        and res.iron >= cost[2]
-        and res.crop >= cost[3]
+    spendable = _stock_after_reserve(state, settings)
+    return all(
+        spendable[_RES_KEYS[i]] >= int(cost[i]) for i in range(4)
     )
+
+
+def _interior_upgrade_affordable(
+    state: GameState, f: Field, settings: Settings
+) -> bool:
+    """True se lo stock al netto di `resource_keep` copre l'upgrade dorf2.
+
+    Gli edifici interni non avevano alcun gate preventivo: partivano
+    comunque e consumavano ogni scorta (drain osservato su Vibo). Con
+    tabella costi mancante si delega il check all'esecutore, come prima.
+    """
+    try:
+        from .config_engine import level_cost  # no cicli
+    except Exception:  # noqa: BLE001
+        return True
+    cost = level_cost(
+        int(getattr(f, "gid", 0) or 0), int(f.level or 0) + 1
+    )
+    if not cost:
+        return True
+    spendable = _stock_after_reserve(state, settings)
+    return all(
+        spendable[k] >= int(cost.get(k, 0) or 0) for k in _RES_KEYS
+    )
+
+
+def _upgrade_affordable(
+    state: GameState, f: Field, settings: Settings
+) -> bool:
+    """Gate unico `resource_keep`: smista campo risorsa / interno."""
+    if f.is_resource_field:
+        return _field_upgrade_affordable(state, f, settings)
+    return _interior_upgrade_affordable(state, f, settings)
 
 
 def _field_upgrade_deficit(state: GameState, f: Field) -> str:
@@ -170,12 +242,16 @@ def rule_upgrade_weakest_field(state: GameState, settings: Settings) -> Action |
 
     # Affordability: il campo piu' debole non pagabile non deve bloccare
     # gli altri — prima tra i campi del tipo scarcest, poi tra tutti.
-    affordable = [f for f in candidates if _field_upgrade_affordable(state, f)]
+    affordable = [
+        f
+        for f in candidates
+        if _field_upgrade_affordable(state, f, settings)
+    ]
     if not affordable:
         affordable = [
             f
             for f in sorted(fields, key=lambda f: (f.level, f.slot_id))
-            if _field_upgrade_affordable(state, f)
+            if _field_upgrade_affordable(state, f, settings)
         ]
     if not affordable:
         return None
@@ -247,7 +323,9 @@ def weakest_field_skip_reason(
         # Campi upgradabili ma nessuna azione: quasi certamente il
         # filtro affordability ha scartato tutti i candidati.
         affordable = [
-            f for f in upgradable if _field_upgrade_affordable(state, f)
+            f
+            for f in upgradable
+            if _field_upgrade_affordable(state, f, settings)
         ]
         if not affordable:
             weakest = sorted(
@@ -373,6 +451,7 @@ def _storage_full(state: GameState) -> bool:
 
 def _train_affordable(
     state: GameState,
+    settings: Settings,
     priority_units: list[str],
     crop_margin: float = 0.90,
 ) -> bool:
@@ -408,7 +487,8 @@ def _train_affordable(
     cheapest = min(crop_costs) if crop_costs else 0
     if cheapest <= 0:
         return True
-    return int(state.resources.crop * crop_margin) >= cheapest
+    crop_spendable = _stock_after_reserve(state, settings)["crop"]
+    return int(crop_spendable * crop_margin) >= cheapest
 
 
 def _overflow_surplus(state: GameState, relief_ratio: float = 0.15) -> dict[str, int]:
@@ -536,7 +616,7 @@ def rule_emergency_overflow(state: GameState, settings: Settings) -> Action | No
             if vcfg is not None
             else []
         )
-        if _train_affordable(state, priority_units):
+        if _train_affordable(state, settings, priority_units):
             return Action(
                 type=ActionType.TRAIN_TROOPS,
                 params={
@@ -618,6 +698,9 @@ def rule_grain_safety(state: GameState, settings: Settings) -> Action | None:
     if not builder.crop_safety_needed(state, settings):
         return None
     intents = builder.grain_safety_intents(state)
+    intents = [
+        f for f in intents if _upgrade_affordable(state, f, settings)
+    ]
     if not intents:
         return None
     head = intents[0]
@@ -680,6 +763,9 @@ def rule_building_focus(state: GameState, settings: Settings) -> Action | None:
     if builder.crop_safety_needed(state, settings):
         return None
     intents = builder.focus_intents(state, settings)
+    intents = [
+        f for f in intents if _upgrade_affordable(state, f, settings)
+    ]
     if not intents:
         return None
     head = intents[0]
@@ -713,6 +799,9 @@ def rule_culture_boost(state: GameState, settings: Settings) -> Action | None:
     if not builder.settler_surplus_ok(state):
         return None
     intents = builder.culture_boost_intents(state)
+    intents = [
+        f for f in intents if _upgrade_affordable(state, f, settings)
+    ]
     if not intents:
         return None
     head = intents[0]
@@ -774,10 +863,10 @@ def rule_role_buildings(state: GameState, settings: Settings) -> Action | None:
             return code
         if not _queue_ok(f):
             return "QUEUE_BUSY"
-        if (
-            f.is_resource_field
-            and not _field_upgrade_affordable(state, f)
-        ):
+        if f.is_resource_field:
+            if not _field_upgrade_affordable(state, f, settings):
+                return "INSUFFICIENT_RESOURCES"
+        elif not _interior_upgrade_affordable(state, f, settings):
             return "INSUFFICIENT_RESOURCES"
         return ""
 
