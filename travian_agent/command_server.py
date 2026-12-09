@@ -306,6 +306,8 @@ _ACCOUNT_FIELDS = {
     "action_delay_min", "action_delay_max", "max_build_queue",
     "max_resource_queue", "max_interior_queue", "allow_parallel_build",
     "auto_video_bonus", "min_net_crop_threshold", "builder_enabled",
+    "night_sleep_enabled", "night_sleep_start_hour",
+    "night_sleep_hours_min", "night_sleep_hours_max",
 }
 
 

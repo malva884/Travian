@@ -18,10 +18,14 @@
             mono: ['JetBrains Mono', 'monospace'],
           },
           colors: {
-            bgDeep: '#090d14',
-            bgCard: '#0f1622',
-            bgElevated: '#151e2e',
-            cyanAccent: '#00e5ff',
+            bgDeep: '#0e1621',
+            bgCard: '#17212b',
+            bgElevated: '#242f3d',
+            cyanAccent: '#5288c1',
+            cyan: { 200: '#c4d9ee', 300: '#a7c6e6', 400: '#7aabdd', 500: '#5288c1', 600: '#4170a3' },
+            sky: { 300: '#a7c6e6' },
+            emerald: { 200: '#b8ecc0', 300: '#8fdd9b', 400: '#6dd47d', 500: '#4fce5d', 600: '#3fb04c' },
+            purple: { 100: '#e7e0fa', 300: '#c0b3f0', 400: '#a795e8', 500: '#8774e1' },
           }
         }
       }
@@ -29,33 +33,33 @@
   </script>
   <style>
     body {
-      background-color: #090d14;
+      background-color: #0e1621;
       background-image:
-        radial-gradient(circle at 15% 10%, rgba(0, 229, 255, 0.06), transparent 34%),
-        radial-gradient(circle at 85% 90%, rgba(16, 185, 129, 0.05), transparent 34%),
-        linear-gradient(to right, rgba(30, 41, 59, 0.22) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(30, 41, 59, 0.22) 1px, transparent 1px);
+        radial-gradient(circle at 15% 10%, rgba(82, 136, 193, 0.06), transparent 34%),
+        radial-gradient(circle at 85% 90%, rgba(79, 205, 93, 0.05), transparent 34%),
+        linear-gradient(to right, rgba(37, 51, 66, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(37, 51, 66, 0.22) 1px, transparent 1px);
       background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
-      color: #e2e8f0;
+      color: #e8ecef;
     }
     .panel-card {
-      background: rgba(15, 22, 34, 0.92);
+      background: rgba(23, 33, 43, 0.92);
       backdrop-filter: blur(12px);
-      border: 1px solid rgba(51, 65, 85, 0.65);
+      border: 1px solid rgba(43, 56, 71, 0.65);
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
     }
     .sub-card {
-      background: rgba(21, 30, 46, 0.78);
-      border: 1px solid rgba(51, 65, 85, 0.55);
+      background: rgba(36, 47, 61, 0.78);
+      border: 1px solid rgba(43, 56, 71, 0.55);
       transition: all 0.18s ease;
     }
-    .sub-card:hover { border-color: rgba(0, 229, 255, 0.42); }
+    .sub-card:hover { border-color: rgba(82, 136, 193, 0.42); }
     .tabular-nums { font-variant-numeric: tabular-nums; }
     .sidebar-btn { position: relative; transition: all 0.18s ease; }
     .sidebar-btn.active {
-      background: linear-gradient(90deg, rgba(0, 229, 255, 0.16), rgba(0, 229, 255, 0.02));
-      color: #22d3ee;
-      box-shadow: inset 3px 0 0 #00e5ff;
+      background: linear-gradient(90deg, rgba(82, 136, 193, 0.16), rgba(82, 136, 193, 0.02));
+      color: #7aabdd;
+      box-shadow: inset 3px 0 0 #5288c1;
     }
 
     #cc-radar-moves {
@@ -78,15 +82,15 @@
     .radar-legend-pill.off { opacity: .35; }
     #cc-radar-tooltip {
       position: fixed; z-index: 60; pointer-events: none;
-      background: #0b1220; border: 1px solid rgba(56,189,248,.4);
+      background: #101c26; border: 1px solid rgba(82,136,193,.4);
       border-radius: 8px; padding: 6px 9px; font-size: 10px;
-      font-family: 'JetBrains Mono', monospace; color: #e2e8f0;
+      font-family: 'JetBrains Mono', monospace; color: #e8ecef;
       display: none; max-width: 240px; box-shadow: 0 6px 18px rgba(0,0,0,.5);
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: #090d14; }
-    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
-    ::-webkit-scrollbar-thumb:hover { background: #00e5ff; }
+    ::-webkit-scrollbar-track { background: #0e1621; }
+    ::-webkit-scrollbar-thumb { background: #2b3947; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #5288c1; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col lg:flex-row antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
@@ -116,7 +120,7 @@
   <aside id="app-sidebar" class="hidden lg:flex flex-col justify-between w-full lg:w-64 xl:w-72 shrink-0 panel-card border-r border-slate-800/90 p-3.5 lg:min-h-screen lg:sticky lg:top-0 lg:h-screen overflow-y-auto z-30">
     <div class="space-y-5">
       <div class="flex items-center gap-3 px-1.5 pt-1">
-        <div class="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-400/50 flex items-center justify-center shadow-[0_0_16px_rgba(0,229,255,0.25)]">
+        <div class="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-400/50 flex items-center justify-center shadow-[0_0_16px_rgba(82,136,193,0.25)]">
           <svg class="w-5 h-5 text-cyan-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
           </svg>
@@ -146,7 +150,7 @@
           </button>
           <button onclick="switchView('war-room')" data-view="war-room" class="sidebar-btn w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60">
             <span>War Room</span>
-            <span id="sidebar-war-dot" class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(239,68,68,0.8)]"></span>
+            <span id="sidebar-war-dot" class="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(242,109,109,0.8)]"></span>
           </button>
         </nav>
       </div>
@@ -538,21 +542,21 @@
             </div>
             <span id="cc-radar-alert" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse">0 RAID</span>
           </div>
-          <svg viewBox="0 0 280 280" class="w-full max-w-[270px] h-auto rounded-full bg-slate-950 border border-cyan-500/35 shadow-[inset_0_0_24px_rgba(0,229,255,0.12)]">
-            <circle cx="140" cy="140" r="50" fill="none" stroke="rgba(51,65,85,0.55)" stroke-dasharray="3 3" />
-            <circle cx="140" cy="140" r="100" fill="none" stroke="rgba(56,189,248,0.28)" stroke-dasharray="4 3" />
-            <circle cx="140" cy="140" r="126" fill="none" stroke="rgba(0,229,255,0.24)" />
-            <line x1="140" y1="12" x2="140" y2="268" stroke="rgba(51,65,85,0.45)" />
-            <line x1="12" y1="140" x2="268" y2="140" stroke="rgba(51,65,85,0.45)" />
-            <text x="143" y="20" fill="#64748b" font-size="7.5" font-family="JetBrains Mono">N (+Y)</text>
-            <text x="143" y="274" fill="#64748b" font-size="7.5" font-family="JetBrains Mono">S (-Y)</text>
-            <text x="248" y="136" fill="#64748b" font-size="7.5" font-family="JetBrains Mono">E (+X)</text>
-            <text x="16" y="136" fill="#64748b" font-size="7.5" font-family="JetBrains Mono">O (-X)</text>
-            <text x="143" y="96" fill="#38bdf8" font-size="7" font-family="JetBrains Mono">4c</text>
-            <text x="143" y="46" fill="#38bdf8" font-size="7" font-family="JetBrains Mono">8c</text>
+          <svg viewBox="0 0 280 280" class="w-full max-w-[270px] h-auto rounded-full bg-slate-950 border border-cyan-500/35 shadow-[inset_0_0_24px_rgba(82,136,193,0.12)]">
+            <circle cx="140" cy="140" r="50" fill="none" stroke="rgba(43,56,71,0.55)" stroke-dasharray="3 3" />
+            <circle cx="140" cy="140" r="100" fill="none" stroke="rgba(82,136,193,0.28)" stroke-dasharray="4 3" />
+            <circle cx="140" cy="140" r="126" fill="none" stroke="rgba(82,136,193,0.24)" />
+            <line x1="140" y1="12" x2="140" y2="268" stroke="rgba(43,56,71,0.45)" />
+            <line x1="12" y1="140" x2="268" y2="140" stroke="rgba(43,56,71,0.45)" />
+            <text x="143" y="20" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">N (+Y)</text>
+            <text x="143" y="274" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">S (-Y)</text>
+            <text x="248" y="136" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">E (+X)</text>
+            <text x="16" y="136" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">O (-X)</text>
+            <text x="143" y="96" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">4c</text>
+            <text x="143" y="46" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">8c</text>
             <g id="cc-radar-dynamic"></g>
-            <circle cx="140" cy="140" r="9" fill="rgba(0,229,255,0.2)" stroke="#00e5ff" stroke-width="1.5" />
-            <circle cx="140" cy="140" r="3.5" fill="#22d3ee" />
+            <circle cx="140" cy="140" r="9" fill="rgba(82,136,193,0.2)" stroke="#5288c1" stroke-width="1.5" />
+            <circle cx="140" cy="140" r="3.5" fill="#7aabdd" />
             <text id="cc-radar-center-label" x="140" y="156" text-anchor="middle" fill="#ffffff" font-size="8.5" font-family="JetBrains Mono" font-weight="bold"></text>
           </svg>
           <div id="cc-radar-legend" class="w-full flex flex-wrap gap-1 mt-2 justify-center"></div>
@@ -1566,6 +1570,13 @@
             </select>
             <input id="edit-acc-loopmin" type="number" placeholder="loop_min (sec)" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200">
             <input id="edit-acc-loopmax" type="number" placeholder="loop_max (sec)" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200">
+            <input id="edit-acc-nstart" type="number" step="0.5" min="0" max="23" placeholder="sleep start (h)" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200">
+            <input id="edit-acc-nmin" type="number" step="0.5" min="0" placeholder="sleep min (h)" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200">
+            <input id="edit-acc-nmax" type="number" step="0.5" min="0" placeholder="sleep max (h)" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200">
+            <label class="flex items-center justify-between gap-2 text-slate-300 px-1">
+              <span>Night Sleep</span>
+              <input id="edit-acc-nsleep" type="checkbox" checked class="w-4 h-4 accent-cyan-400">
+            </label>
             <label class="flex items-center justify-between gap-2 text-slate-300 px-1">
               <span>Headless</span>
               <input id="edit-acc-headless" type="checkbox" checked class="w-4 h-4 accent-cyan-400">
@@ -3808,7 +3819,7 @@
         }
         if (title) title.textContent = `Attacco in arrivo su ${next.village.name} (${next.village.x}|${next.village.y})`;
         if (attacker) attacker.textContent = next.who || next.label || '—';
-        if (warDot) warDot.className = 'w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(239,68,68,0.8)]';
+        if (warDot) warDot.className = 'w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shadow-[0_0_8px_rgba(242,109,109,0.8)]';
       } else {
         if (panel) panel.className = 'panel-card rounded-2xl p-4 border-l-4 border-l-emerald-500 flex flex-wrap items-center justify-between gap-3';
         if (badge) {
@@ -4028,10 +4039,10 @@
         const [tx, ty] = P(t);
         mk('polygon', {
           points: `${tx},${ty - 6} ${tx + 6},${ty} ${tx},${ty + 6} ${tx - 6},${ty}`,
-          fill: 'rgba(0,229,255,0.22)', stroke: '#00e5ff', 'stroke-width': 1.4
+          fill: 'rgba(82,136,193,0.22)', stroke: '#5288c1', 'stroke-width': 1.4
         });
         const lbl = mk('text', {
-          x: tx, y: ty - 9, 'text-anchor': 'middle', fill: '#22d3ee',
+          x: tx, y: ty - 9, 'text-anchor': 'middle', fill: '#7aabdd',
           'font-size': 7.5, 'font-family': 'JetBrains Mono', 'font-weight': 'bold'
         });
         lbl.textContent = `${t.type || 'target'} (${t.x}|${t.y})`;
@@ -4041,9 +4052,9 @@
       villages.forEach(v => {
         if (v === founder) return;
         const [vx, vy] = P(v);
-        mk('rect', { x: vx - 4.5, y: vy - 4.5, width: 9, height: 9, rx: 2, fill: '#10b981' });
+        mk('rect', { x: vx - 4.5, y: vy - 4.5, width: 9, height: 9, rx: 2, fill: '#4fce5d' });
         const lbl = mk('text', {
-          x: vx, y: vy + 14, 'text-anchor': 'middle', fill: '#34d399',
+          x: vx, y: vy + 14, 'text-anchor': 'middle', fill: '#4fce5d',
           'font-size': 8, 'font-family': 'JetBrains Mono'
         });
         lbl.textContent = `${String(v.name || '')} (${v.x}|${v.y})`;
@@ -4055,18 +4066,18 @@
         const m = /\((-?\d+)\s*\|\s*(-?\d+)\)/.exec(a.label || a.who || '');
         if (!m) return;
         const [ox, oy] = P({ x: +m[1], y: +m[2] });
-        mk('line', { x1: ox, y1: oy, x2: 140, y2: 140, stroke: '#ef4444', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' });
-        mk('circle', { cx: ox, cy: oy, r: 4.5, fill: '#ef4444' });
+        mk('line', { x1: ox, y1: oy, x2: 140, y2: 140, stroke: '#f26d6d', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' });
+        mk('circle', { cx: ox, cy: oy, r: 4.5, fill: '#f26d6d' });
       });
 
       const RADAR_CATS = {
-        merchant:        { color: '#38bdf8', icon: '◆', label: 'Mercanti' },
-        hero_adventure:  { color: '#c084fc', icon: '★', label: 'Eroe' },
-        outgoing_raid:   { color: '#34d399', icon: '➤', label: 'Raid' },
-        outgoing_attack: { color: '#fb923c', icon: '⚔', label: 'Attacco →' },
-        incoming_attack: { color: '#f87171', icon: '▼', label: 'Attacco ←' },
-        reinforcement:   { color: '#2dd4bf', icon: '✚', label: 'Rinforzi' },
-        troop_return:    { color: '#22d3ee', icon: '↩', label: 'Rientro' },
+        merchant:        { color: '#7aabdd', icon: '◆', label: 'Mercanti' },
+        hero_adventure:  { color: '#a795e8', icon: '★', label: 'Eroe' },
+        outgoing_raid:   { color: '#4fce5d', icon: '➤', label: 'Raid' },
+        outgoing_attack: { color: '#f2b233', icon: '⚔', label: 'Attacco →' },
+        incoming_attack: { color: '#f26d6d', icon: '▼', label: 'Attacco ←' },
+        reinforcement:   { color: '#4fce5d', icon: '✚', label: 'Rinforzi' },
+        troop_return:    { color: '#7aabdd', icon: '↩', label: 'Rientro' },
       };
       appState.radarFilter = appState.radarFilter || {};
       const nowSec = Date.now() / 1000;
@@ -4112,7 +4123,7 @@
         const trp = (m.details && m.details.troops_summary) || '';
         const dirTxt = m.direction === 'inbound' ? '→ te' : m.direction === 'return' ? '↩ rientro' : '→';
         tip.innerHTML =
-          `<div style="color:${meta.color || '#94a3b8'};font-weight:bold">${meta.label || m.category} ${dirTxt} <b>${mm}:${ss}</b></div>` +
+          `<div style="color:${meta.color || '#7f91a4'};font-weight:bold">${meta.label || m.category} ${dirTxt} <b>${mm}:${ss}</b></div>` +
           `<div class="text-slate-300">${esc(m.label || m.counterpart || '')}</div>` +
           (resTxt ? `<div class="text-amber-300">${resTxt}</div>` : '') +
           (trp ? `<div class="text-cyan-300">${esc(trp)}</div>` : '');
@@ -4124,7 +4135,7 @@
 
       const visibleMoves = liveMoves.filter(m => appState.radarFilter[m.category] !== false);
       visibleMoves.forEach((m, idx) => {
-        const meta = RADAR_CATS[m.category] || { color: '#94a3b8', icon: '●', label: m.category };
+        const meta = RADAR_CATS[m.category] || { color: '#7f91a4', icon: '●', label: m.category };
         const hasFrom = m.from_x !== null && m.from_x !== undefined && m.from_y !== null && m.from_y !== undefined;
         const hasTo = m.to_x !== null && m.to_x !== undefined && m.to_y !== null && m.to_y !== undefined;
         let x1, y1, x2, y2;
@@ -4158,7 +4169,7 @@
         dot.setAttribute('cx', mx); dot.setAttribute('cy', my);
         dot.setAttribute('r', 3.4);
         dot.setAttribute('fill', meta.color);
-        dot.setAttribute('stroke', '#0f172a');
+        dot.setAttribute('stroke', '#0b141d');
         dot.setAttribute('stroke-width', '1');
         grp.appendChild(dot);
 
@@ -4180,7 +4191,7 @@
           movesBox.innerHTML = '<div class="text-slate-500 text-center py-1">Nessun movimento attivo</div>';
         } else {
           movesBox.innerHTML = visibleMoves.slice(0, 6).map(m => {
-            const meta = RADAR_CATS[m.category] || { color: '#94a3b8', icon: '●', label: m.category };
+            const meta = RADAR_CATS[m.category] || { color: '#7f91a4', icon: '●', label: m.category };
             const left = Math.max(0, Math.round((m.arrives_at || 0) - nowSec));
             const mm = String(Math.floor(left / 60)).padStart(2, '0');
             const ss = String(left % 60).padStart(2, '0');
@@ -5364,15 +5375,25 @@
     // =========================================================================
     // MODIFICA / RIMOZIONE ACCOUNT (section=account, section=account_delete)
     // =========================================================================
-    function selectAccountForEdit(accountId) {
+    async function selectAccountForEdit(accountId) {
       appState.editingAccount = accountId;
       const label = document.getElementById('edit-acc-label');
       if (label) label.textContent = `(${accountId})`;
-      // Precompila URL/username dalla riga della tabella (password mai esposta)
-      const cfg = appState.config;
+      // Precompila i campi dal config dell'account selezionato: se
+      // appState.config e' null/stale o di un altro account, lo recupera
+      // direttamente (password mai esposta — solo password_set).
+      let cfg = appState.config;
+      if (!cfg || cfg.account_id !== accountId) {
+        cfg = await window.TravianOpsAPI.fetchConfig(accountId);
+      }
       if (cfg && cfg.account_id === accountId) {
         document.getElementById('edit-acc-url').value = cfg.server_url || '';
         document.getElementById('edit-acc-user').value = cfg.username || '';
+        document.getElementById('edit-acc-nstart').value = cfg.night_sleep_start_hour ?? '';
+        document.getElementById('edit-acc-nmin').value = cfg.night_sleep_hours_min ?? '';
+        document.getElementById('edit-acc-nmax').value = cfg.night_sleep_hours_max ?? '';
+        document.getElementById('edit-acc-nsleep').checked = cfg.night_sleep_enabled !== false;
+        document.getElementById('edit-acc-headless').checked = cfg.headless !== false;
       }
       renderAccountTable();
     }
@@ -5395,6 +5416,13 @@
       if (profile) patch.strategy_profile = profile;
       if (loopMin !== '') patch.loop_interval_min = Number(loopMin);
       if (loopMax !== '') patch.loop_interval_max = Number(loopMax);
+      const nStart = document.getElementById('edit-acc-nstart').value;
+      const nMin = document.getElementById('edit-acc-nmin').value;
+      const nMax = document.getElementById('edit-acc-nmax').value;
+      if (nStart !== '') patch.night_sleep_start_hour = Number(nStart);
+      if (nMin !== '') patch.night_sleep_hours_min = Number(nMin);
+      if (nMax !== '') patch.night_sleep_hours_max = Number(nMax);
+      patch.night_sleep_enabled = document.getElementById('edit-acc-nsleep').checked;
       patch.headless = document.getElementById('edit-acc-headless').checked;
       const res = await window.TravianOpsAPI.saveModuleConfig('account', patch, target);
       if (res && res.status === 'saved') {

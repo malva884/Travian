@@ -666,6 +666,10 @@ class ActionExecutor:
                     const rowSel =
                         '.buildingRow, .slotRow, li[data-gid], ' +
                         'tr[data-gid], [class*="queueElement" i], ' +
+                        // Nuova UI: righe coda = <li> plain dentro
+                        // .buildingList/.buildingsOverview (timer nel
+                        // figlio .buildDuration — fixture ts8).
+                        '.buildingList li, .buildingsOverview li, ' +
                         '[class*="buildQueue" i] > li, ' +
                         '[class*="buildQueue" i] > div[data-gid]';
                     // Righe fittizie: slot libero e CTA premium (Gold,
@@ -840,6 +844,16 @@ class ActionExecutor:
             for k in _res_keys
         }
         prod_h = dict(action.params.get("prod_h") or {})
+        # Coda letta dai sensori a inizio ciclo: usata come fallback di
+        # queue_before quando il box coda non compare nella pagina dello
+        # slot (UI moderna — il widget vive solo su /village e
+        # /resources, non su /slot).
+        queue_baseline: int | None = None
+        try:
+            _qb = action.params.get("queue_baseline")
+            queue_baseline = int(_qb) if _qb is not None else None
+        except (TypeError, ValueError):
+            queue_baseline = None
         blocker_cost: dict | None = None
         blocker_eta: float | None = None
         last_cost: dict = {}
@@ -1098,6 +1112,7 @@ class ActionExecutor:
                     continue
 
                 button = None
+                button_sel = None
                 new_btn_selectors = [
                     f"#contract_building{gid} button.green.new",
                     f"#contract_building{gid} button.textButtonV1.green",
@@ -1155,6 +1170,7 @@ class ActionExecutor:
                             if any(t in txt for t in _bad_cta_texts):
                                 continue
                         button = loc
+                        button_sel = sel
                         if _idx > 0:
                             self.profile.promote_selector(
                                 "new_building_button", sel
@@ -1210,6 +1226,12 @@ class ActionExecutor:
                         try:
                             if await loc.count() > 0:
                                 button = loc
+                                button_sel = (
+                                    f"#contract_building{gid} "
+                                    "[data-cascade-cta='1'], "
+                                    f".buildingWrapper.gid{gid} "
+                                    "[data-cascade-cta='1']"
+                                )
                         except Exception:
                             pass
 
@@ -1334,6 +1356,7 @@ class ActionExecutor:
                     last_cost = cost
 
                 button = None
+                button_sel = None
                 for _idx, sel in enumerate(
                     self.profile.ordered_selectors(
                         "upgrade_button", selectors.UPGRADE_BUTTON
@@ -1348,6 +1371,7 @@ class ActionExecutor:
                         css_class = (await locator.get_attribute("class")) or ""
                         if "disabled" not in css_class and "gold" not in css_class:
                             button = locator
+                            button_sel = sel
                             if _idx > 0:
                                 self.profile.promote_selector(
                                     "upgrade_button", sel
@@ -1419,8 +1443,20 @@ class ActionExecutor:
             await sleep_human(
                 self.settings.action_delay_min, self.settings.action_delay_max
             )
-            # Post-check: snapshot della coda PRIMA del click
+            # Post-check: snapshot della coda PRIMA del click. Sulla UI
+            # moderna il box non esiste nella pagina /slot: il count
+            # torna None e queue_grew non sarebbe mai calcolabile. In
+            # quel caso si usa la baseline letta dai sensori a inizio
+            # ciclo (params.queue_baseline) come riferimento.
             queue_before = await self._build_queue_count(page)
+            if queue_before is None and queue_baseline is not None:
+                logger.debug(
+                    "queue_before non leggibile su slot %s: "
+                    "uso baseline sensori %s",
+                    slot_id,
+                    queue_baseline,
+                )
+                queue_before = queue_baseline
             # Coda gia' satura: il gioco ignorerebbe il click — evita
             # click a vuoto e falso QUEUE_UNCONFIRMED (transitorio:
             # lo slot resta rinviato finche' la coda non si libera).
@@ -1555,6 +1591,23 @@ class ActionExecutor:
                         await button.click(force=True, timeout=3000)
                     except Exception:
                         pass
+                    # Ultima risorsa (ts8.x1.international): se anche il
+                    # force-click non ha navigato — locator stale dopo
+                    # re-render React o click coordinato intercettato —
+                    # query fresca + el.click() nativo (nessun rischio:
+                    # scatta solo quando i due click precedenti non
+                    # hanno prodotto la navigazione attesa).
+                    if button_sel:
+                        try:
+                            await page.evaluate(
+                                "(sel) => {"
+                                " const el = document.querySelector(sel);"
+                                " if (el) el.click();"
+                                "}",
+                                button_sel,
+                            )
+                        except Exception:
+                            pass
             try:
                 await page.wait_for_url(
                     re.compile(r"/(resources|village|dorf[12]\.php)"),
@@ -1690,7 +1743,8 @@ class ActionExecutor:
                                     '[id*="buildingQueue" i], ' +
                                     '[class*="buildQueue" i], ' +
                                     '[class*="buildingQueue" i], ' +
-                                    '.buildingList, #building_contract'
+                                    '.buildingList, .buildingsOverview, ' +
+                                    '#building_contract'
                                 );
                                 if (qbox && qbox.querySelector(
                                     '.timer, .dur, .clocks, [class*="timer" i]'

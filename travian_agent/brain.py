@@ -966,6 +966,27 @@ def rule_wait(state: GameState, settings: Settings) -> Action:
             params={"suggest_seconds": eta},
             reason=reason,
         )
+    # Coda vuota e nessuna regola matchata: se esiste comunque un
+    # prossimo intent il motivo reale e' l'attesa accumulo risorse
+    # (riserva keep / stock sotto costo), non "nulla da fare".
+    try:
+        it = builder.select_upgrade(state, settings)
+    except Exception:  # noqa: BLE001
+        it = None
+    if it is not None:
+        head_field = next(
+            (f for f in state.fields if f.slot_id == it.slot_id), None
+        )
+        if head_field is not None and not _upgrade_affordable(
+            state, head_field, settings
+        ):
+            return Action(
+                type=ActionType.WAIT,
+                reason=(
+                    f"Upgrade '{it.name}' (slot {it.slot_id}) rinviato: "
+                    "risorse sotto costo o riserva keep — attesa accumulo"
+                ),
+            )
     return Action(type=ActionType.WAIT, reason="Nessuna azione necessaria")
 
 
@@ -1051,11 +1072,31 @@ class RuleBasedBrain:
                 blocked = dict(builder.temp_blocked_slots(state))
                 for slot in builder.focus_stuck_slots(state):
                     blocked.setdefault(slot, "STUCK")
-                tagged = [
-                    f"slot {f.slot_id} [{blocked.get(f.slot_id)}]"
-                    for f in intents
-                    if f.slot_id in blocked
-                ]
+                can_out, can_in = builder.queue_slots_free(
+                    state, self.settings
+                )
+                parallel = builder.parallel_build_enabled(self.settings)
+                tagged = []
+                for f in intents:
+                    code = blocked.get(f.slot_id)
+                    if not code:
+                        if not parallel and state.build_queue:
+                            code = "QUEUE_BUSY"
+                        elif parallel and not (
+                            can_out if f.is_resource_field else can_in
+                        ):
+                            code = "QUEUE_BUSY"
+                        elif f.is_resource_field:
+                            if not _field_upgrade_affordable(
+                                state, f, self.settings
+                            ):
+                                code = "INSUFFICIENT_RESOURCES"
+                        elif not _interior_upgrade_affordable(
+                            state, f, self.settings
+                        ):
+                            code = "INSUFFICIENT_RESOURCES"
+                    if code:
+                        tagged.append(f"slot {f.slot_id} [{code}]")
                 if tagged:
                     return (
                         "candidati di ruolo bloccati/rinviati: "

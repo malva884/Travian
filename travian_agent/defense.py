@@ -103,6 +103,9 @@ class PendingRecall:
     home_y: int | None
     recall_at_ts: float
     troops: dict[str, int] = field(default_factory=dict)
+    # 'dodge' = rientro standard post-impatto; 'snipe' = rientro rapido
+    # per intercettare le wave successive (wave planner auto).
+    purpose: str = "dodge"
 
 
 @dataclass

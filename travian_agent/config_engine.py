@@ -144,7 +144,14 @@ _BUILDING_BASE: dict[int, tuple[int, int, int, int, int]] = {
     42: (650, 620, 1480, 240, 4200),  # waterworks
 }
 
-_COST_GROWTH = 1.6
+# Crescita costi: i campi dorf1 crescono ~x1.6/livello, gli edifici
+# interni dorf2 ~x1.28 (verificato sui costi reali in gioco, fixture
+# captured/: Palazzo lv2 e Barracks lv2 = base x1.28 esatto; Residenza
+# lv8 e lv13 = base x1.28^n). Usare 1.6 per gli interni sovrastimava i
+# livelli medi (es. Scuderia 11: ~28k legno stimati vs ~3k reali) e
+# bloccava upgrade pagabili come INSUFFICIENT_RESOURCES.
+_COST_GROWTH_FIELD = 1.6
+_COST_GROWTH_BUILDING = 1.28
 _TIME_GROWTH = 1.5
 # Sconto tempo per livello dell'Edificio Principale (T4.x ~3-4%/lvl).
 _MB_SPEED_FACTOR = 0.96
@@ -178,12 +185,17 @@ def level_for_capacity(needed: int) -> int:
 
 
 def level_cost(gid: int, level: int) -> dict[str, int]:
-    """Costo del singolo upgrade `gid` -> `level` (level >= 1)."""
+    """Costo del singolo upgrade `gid` -> `level` (level >= 1).
+
+    La crescita reale misurata sui costi in gioco e' ~x1.28 per gli
+    edifici interni e ~x1.6 per i campi risorsa (gid 1-4).
+    """
     base = _BUILDING_BASE.get(gid)
     if base is None:
         return {}
     w, c, i, cr, _t = base
-    f = _COST_GROWTH ** max(0, level - 1)
+    growth = _COST_GROWTH_FIELD if int(gid) <= 4 else _COST_GROWTH_BUILDING
+    f = growth ** max(0, level - 1)
     return {
         "wood": int(w * f), "clay": int(c * f),
         "iron": int(i * f), "crop": int(cr * f),

@@ -22,21 +22,21 @@ import streamlit as st
 _CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-/* ============================ PALETTE (Command Center // Ops) ===== */
+/* ============================ PALETTE (Telegram Dark) ============= */
 :root {
-  --tv-bg:        #070b14;   /* obsidian */
-  --tv-panel:     #0e1525;   /* surface */
-  --tv-panel-2:   #131c31;   /* surfaceCard */
-  --tv-border:    rgba(51, 65, 85, 0.65);
-  --tv-text:      #e2e8f0;
-  --tv-dim:       #94a3b8;
-  --tv-accent:    #06b6d4;   /* cyan-500 */
-  --tv-accent-hi: #67e8f9;   /* cyan-300 */
-  --tv-green:     #10b981;   /* emerald-500 */
-  --tv-red:       #ef4444;
-  --tv-amber:     #fbbf24;
-  --tv-blue:      #22d3ee;   /* cyan-400 */
-  --tv-gray:      #94a3b8;
+  --tv-bg:        #0e1621;   /* telegram bg */
+  --tv-panel:     #17212b;   /* telegram panel */
+  --tv-panel-2:   #242f3d;   /* telegram input/card */
+  --tv-border:    rgba(43, 56, 71, 0.75);
+  --tv-text:      #e8ecef;
+  --tv-dim:       #7f91a4;
+  --tv-accent:    #5288c1;   /* telegram blue */
+  --tv-accent-hi: #7aabdd;   /* telegram blue hi */
+  --tv-green:     #4fce5d;   /* telegram green */
+  --tv-red:       #f26d6d;
+  --tv-amber:     #f2b233;
+  --tv-blue:      #7aabdd;
+  --tv-gray:      #7f91a4;
   --tv-radius:    16px;      /* rounded-2xl */
   --tv-radius-sm: 12px;      /* rounded-xl  */
   --tv-font-sans: "Inter", -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -51,14 +51,14 @@ html, body, .stApp, [data-testid="stAppViewContainer"],
 .stApp {
   background-color: var(--tv-bg);
   background-image:
-    radial-gradient(circle at 18% 12%, rgba(6, 182, 212, 0.08), transparent 36%),
-    radial-gradient(circle at 85% 88%, rgba(16, 185, 129, 0.06), transparent 36%),
-    linear-gradient(to right, rgba(30, 41, 59, 0.24) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(30, 41, 59, 0.24) 1px, transparent 1px);
+    radial-gradient(circle at 18% 12%, rgba(82, 136, 193, 0.08), transparent 36%),
+    radial-gradient(circle at 85% 88%, rgba(79, 205, 93, 0.06), transparent 36%),
+    linear-gradient(to right, rgba(37, 51, 66, 0.24) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 51, 66, 0.24) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
   background-attachment: fixed;
 }
-::selection { background: rgba(6, 182, 212, 0.3); color: #a5f3fc; }
+::selection { background: rgba(82, 136, 193, 0.3); color: #d5e6f7; }
 header[data-testid="stHeader"] { background: transparent; }
 div[data-testid="stDecoration"] { display: none; }
 footer { visibility: hidden; }
@@ -77,7 +77,7 @@ hr { border-color: var(--tv-border); }
 
 /* ============================ SIDEBAR ============================ */
 section[data-testid="stSidebar"] {
-  background: rgba(10, 16, 30, 0.94);
+  background: rgba(23, 33, 43, 0.94);
   backdrop-filter: blur(14px);
   border-right: 1px solid var(--tv-border);
 }
@@ -118,7 +118,7 @@ div[data-testid="stTabs"] [data-baseweb="tab-border"] { display: none; }
 
 /* ============================ METRIC -> CARD ============================ */
 div[data-testid="stMetric"] {
-  background: rgba(14, 21, 37, 0.88);
+  background: rgba(23, 33, 43, 0.88);
   border: 1px solid var(--tv-border);
   border-radius: var(--tv-radius-sm);
   padding: 0.9rem 1.1rem;
@@ -133,7 +133,7 @@ div[data-testid="stMetric"] [data-testid="stMetricValue"] {
 /* ============================ CONTAINERS / EXPANDERS ============================ */
 div[data-testid="stVerticalBlockBorderWrapper"],
 div[data-testid="stExpander"] details {
-  background: rgba(14, 21, 37, 0.88);
+  background: rgba(23, 33, 43, 0.88);
   border: 1px solid var(--tv-border) !important;
   border-radius: var(--tv-radius) !important;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -148,7 +148,7 @@ div[data-testid="stExpander"] details summary:hover { color: var(--tv-accent); }
 div[data-baseweb="select"] > div,
 div[data-baseweb="input"] > div,
 textarea, input[type="text"], input[type="number"], input[type="password"] {
-  background-color: #020617 !important;   /* slate-950 */
+  background-color: #0b141d !important;   /* slate-950 */
   border-color: var(--tv-border) !important;
   border-radius: 10px !important;
 }
@@ -156,8 +156,8 @@ div[data-baseweb="select"] > div:focus-within,
 div[data-baseweb="input"] > div:focus-within { border-color: var(--tv-accent) !important; }
 
 button[kind="primary"], button[data-testid="stBaseButton-primary"] {
-  background: rgba(6, 182, 212, 0.18) !important;
-  border-color: rgba(6, 182, 212, 0.45) !important;
+  background: rgba(82, 136, 193, 0.18) !important;
+  border-color: rgba(82, 136, 193, 0.45) !important;
   color: var(--tv-accent-hi) !important;
   font-weight: 600;
 }
@@ -175,7 +175,7 @@ input[type="checkbox"]:checked + div { background: var(--tv-accent) !important; 
   font-family: var(--tv-font-mono) !important;
 }
 pre {
-  background: #020617 !important;
+  background: #0b141d !important;
   border: 1px solid var(--tv-border) !important;
   border-radius: var(--tv-radius) !important;
   font-size: 0.78rem !important;
@@ -191,9 +191,9 @@ div[data-testid="stDataFrame"] {
 
 /* ============================ SCROLLBAR ============================ */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: #070b14; }
-::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
-::-webkit-scrollbar-thumb:hover { background: #06b6d4; }
+::-webkit-scrollbar-track { background: #0e1621; }
+::-webkit-scrollbar-thumb { background: #2b3947; border-radius: 9999px; }
+::-webkit-scrollbar-thumb:hover { background: #5288c1; }
 
 /* ============================ COMPONENTI CUSTOM ============================ */
 .tv-brand {
@@ -202,13 +202,13 @@ div[data-testid="stDataFrame"] {
 }
 .tv-brand .logo {
   width: 36px; height: 36px; border-radius: 12px;
-  background: rgba(6, 182, 212, 0.15);
-  border: 1px solid rgba(6, 182, 212, 0.4);
-  box-shadow: 0 0 16px rgba(6, 182, 212, 0.22);
+  background: rgba(82, 136, 193, 0.15);
+  border: 1px solid rgba(82, 136, 193, 0.4);
+  box-shadow: 0 0 16px rgba(82, 136, 193, 0.22);
   display: flex; align-items: center; justify-content: center;
   font-size: 18px;
 }
-.tv-brand .name { font-weight: 700; font-size: 0.95rem; letter-spacing: 0.05em; color: #f1f5f9; }
+.tv-brand .name { font-weight: 700; font-size: 0.95rem; letter-spacing: 0.05em; color: #f0f4f8; }
 .tv-brand .sub  {
   color: var(--tv-blue); font-size: 0.65rem; letter-spacing: 0.18em;
   text-transform: uppercase; font-family: var(--tv-font-mono);
@@ -217,13 +217,13 @@ div[data-testid="stDataFrame"] {
 .kpi-grid { display: flex; gap: 14px; margin: 6px 0 18px 0; flex-wrap: wrap; }
 .kpi-card {
   flex: 1 1 0; min-width: 180px;
-  background: rgba(10, 16, 30, 0.82);
+  background: rgba(23, 33, 43, 0.82);
   border: 1px solid var(--tv-border);
   border-radius: var(--tv-radius-sm);
   padding: 14px 18px;
   transition: border-color 0.2s ease;
 }
-.kpi-card:hover { border-color: rgba(6, 182, 212, 0.45); }
+.kpi-card:hover { border-color: rgba(82, 136, 193, 0.45); }
 .kpi-card .kpi-label {
   color: var(--tv-dim); font-size: 0.75rem; font-weight: 600;
   text-transform: uppercase; letter-spacing: 0.08em;
@@ -246,16 +246,16 @@ div[data-testid="stDataFrame"] {
   border: 1px solid transparent;
   white-space: nowrap;
 }
-.pill.success { color: #34d399; border-color: rgba(16,185,129,.35);  background: rgba(16,185,129,.12); }
-.pill.danger  { color: #f87171; border-color: rgba(239,68,68,.35);   background: rgba(239,68,68,.10); }
-.pill.warning { color: #fbbf24; border-color: rgba(251,191,36,.35);  background: rgba(251,191,36,.10); }
-.pill.info    { color: #22d3ee; border-color: rgba(6,182,212,.35);   background: rgba(6,182,212,.12); }
-.pill.neutral { color: #94a3b8; border-color: rgba(148,163,184,.3);  background: rgba(148,163,184,.07); }
+.pill.success { color: #4fce5d; border-color: rgba(79,205,93,.35);  background: rgba(79,205,93,.12); }
+.pill.danger  { color: #f26d6d; border-color: rgba(242,109,109,.35);   background: rgba(242,109,109,.10); }
+.pill.warning { color: #f2b233; border-color: rgba(242,179,51,.35);  background: rgba(242,179,51,.10); }
+.pill.info    { color: #7aabdd; border-color: rgba(82,136,193,.35);   background: rgba(82,136,193,.12); }
+.pill.neutral { color: #7f91a4; border-color: rgba(127,145,164,.3);  background: rgba(127,145,164,.07); }
 
 /* ---- Console table ---- */
 .tv-table-wrap {
   border: 1px solid var(--tv-border); border-radius: var(--tv-radius);
-  overflow: hidden; background: rgba(14, 21, 37, 0.88); margin-bottom: 10px;
+  overflow: hidden; background: rgba(23, 33, 43, 0.88); margin-bottom: 10px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 table.tv-table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
@@ -267,11 +267,11 @@ table.tv-table thead th {
   background: var(--tv-panel-2);
 }
 table.tv-table tbody td {
-  padding: 9px 14px; border-bottom: 1px solid rgba(51, 65, 85, 0.35);
+  padding: 9px 14px; border-bottom: 1px solid rgba(43, 56, 71, 0.35);
   color: var(--tv-text); vertical-align: middle;
 }
 table.tv-table tbody tr:last-child td { border-bottom: none; }
-table.tv-table tbody tr:hover td { background: rgba(51, 65, 85, 0.22); }
+table.tv-table tbody tr:hover td { background: rgba(43, 56, 71, 0.22); }
 table.tv-table td.mono, .mono { font-family: var(--tv-font-mono); font-size: 0.78rem; }
 table.tv-table td.dim, .dim { color: var(--tv-dim); }
 
@@ -288,7 +288,7 @@ table.tv-table td.dim, .dim { color: var(--tv-dim); }
 
 /* ---- Village card ---- */
 .vc {
-  background: rgba(14, 21, 37, 0.88); border: 1px solid var(--tv-border);
+  background: rgba(23, 33, 43, 0.88); border: 1px solid var(--tv-border);
   border-radius: var(--tv-radius); padding: 14px 18px; margin-bottom: 12px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
@@ -309,16 +309,16 @@ table.tv-table td.dim, .dim { color: var(--tv-dim); }
   display: flex; justify-content: space-between;
   font-size: 0.72rem; color: var(--tv-dim); margin-bottom: 4px;
 }
-.bar { height: 6px; background: #020617; border-radius: 9999px; overflow: hidden; border: 1px solid rgba(51, 65, 85, 0.5); }
+.bar { height: 6px; background: #0b141d; border-radius: 9999px; overflow: hidden; border: 1px solid rgba(43, 56, 71, 0.5); }
 .bar > i { display: block; height: 100%; background: var(--tv-accent); border-radius: 9999px; }
 .bar.warn > i { background: var(--tv-amber); }
 .bar.crit > i { background: var(--tv-red); }
 .vc-foot {
   color: var(--tv-dim); font-size: 0.74rem;
-  border-top: 1px solid rgba(51, 65, 85, 0.45); padding-top: 8px;
+  border-top: 1px solid rgba(43, 56, 71, 0.45); padding-top: 8px;
 }
 .vc-foot code {
-  background: #020617; border: 1px solid var(--tv-border);
+  background: #0b141d; border: 1px solid var(--tv-border);
   padding: 1px 7px; border-radius: 5px; font-size: 0.72rem;
 }
 @media (max-width: 900px) { .vc-bars { grid-template-columns: 1fr; } }
@@ -329,7 +329,7 @@ table.tv-table td.dim, .dim { color: var(--tv-dim); }
 .ph-sub { color: var(--tv-dim); font-size: 0.85rem; margin-top: 3px; }
 
 /* ---- KPI danger variant ---- */
-.kpi-card.danger { border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.05); }
+.kpi-card.danger { border-color: rgba(242,109,109,.45); background: rgba(242,109,109,.05); }
 .kpi-card.danger .kpi-value { color: var(--tv-red); }
 
 /* ---- Sidebar nav: bottoni trasformati in voci di menu ---- */
@@ -346,7 +346,7 @@ section[data-testid="stSidebar"] div[data-testid="stButton"] > button:hover {
   background: var(--tv-panel-2) !important;
 }
 section[data-testid="stSidebar"] div[data-testid="stButton"] > button[kind="primary"] {
-  background: linear-gradient(90deg, rgba(6,182,212,.18), rgba(6,182,212,.03)) !important;
+  background: linear-gradient(90deg, rgba(82,136,193,.18), rgba(82,136,193,.03)) !important;
   color: var(--tv-accent-hi) !important;
   border: 1px solid transparent !important;
   border-left: 3px solid var(--tv-accent) !important;
@@ -423,7 +423,7 @@ def brand_block(name: str = "TRAVIAN AGENT", sub: str = "COMMAND CENTER") -> Non
         '<div class="tv-brand">'
         '<div class="logo">'
         '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
-        'stroke="#22d3ee" stroke-width="2" stroke-linecap="round" '
+        'stroke="#7aabdd" stroke-width="2" stroke-linecap="round" '
         'stroke-linejoin="round">'
         '<path d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10'
         "a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z\""

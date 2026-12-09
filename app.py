@@ -413,7 +413,7 @@ def _on_village_account_change() -> None:
             (
                 "role_", "target_", "units_", "focus_", "market_slot_",
                 "coord_x_", "coord_y_", "bqueue_", "bqpreset_", "bqtroop_",
-                "bqfoc_",
+                "bqfoc_", "netcrop_", "reskeep_", "feedreq_",
                 "bqsmithy_", "fqtgt_", "fqup_",
                 "fqdn_", "fqrm_", "fqadd_", "fqlvl_", "fqbtn_", "fqprst_",
             )
@@ -2253,6 +2253,21 @@ if page == "Villaggi":
                         "feeder. Vuoto = nessun filtro attivo (tutto il surplus)."
                     )
 
+                    parsed_res_keep = st.number_input(
+                        "🔒 Riserva risorse (resource_keep):",
+                        min_value=0.0,
+                        max_value=200000.0,
+                        value=float(old_cfg.resource_keep or 0.0),
+                        step=500.0,
+                        key=f"reskeep_{cur_acc.account_id}_{vkey}",
+                        help="Riserva intoccabile per risorsa (legno, argilla, "
+                             "ferro, grano): feeder, costruzioni e addestramento "
+                             "non spendono mai sotto questa soglia. "
+                             "0<x<1 = frazione della capienza (0.25 = 25%); "
+                             "x>=1 = quantita' assoluta per risorsa; "
+                             "0 = soglia proporzionale automatica.",
+                    )
+
                     updated_villages[vname] = VillageConfig(
                         name=vname,
                         role=new_role,
@@ -2293,6 +2308,7 @@ if page == "Villaggi":
                         feed_requested_resources=(
                             list(parsed_feed_req) if parsed_feed_req else None
                         ),
+                        resource_keep=float(parsed_res_keep or 0.0),
                     )
 
             save_submitted = st.form_submit_button("💾 Salva Ruoli & Strategia (Applicazione a Caldo)", type="primary")

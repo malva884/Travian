@@ -199,9 +199,109 @@ def field_label(f: Field) -> str:
     return name or f"slot {f.slot_id}"
 
 
+# Parole ignorabili nel confronto nome<->label degli item in coda.
+_QUEUE_STOPWORDS = frozenset(
+    {
+        "di", "del", "della", "dei", "of", "the", "de", "von",
+        "livello", "level", "lvl",
+    }
+)
+
+
+def _label_words(text: str) -> set[str]:
+    """Parole significative di un nome/label edificio (niente stopword/cifre)."""
+    return {
+        w
+        for w in "".join(
+            c if c.isalpha() else " " for c in text.lower()
+        ).split()
+        if w not in _QUEUE_STOPWORDS
+    }
+
+
+# Alias inglesi degli edifici piu' comuni in coda: il gid si risolve da
+# GID_LABELS (italiano) oppure da questi alias se la UI non e' italiana.
+_QUEUE_GID_ALIASES: dict[int, tuple[str, ...]] = {
+    GID_WOODCUTTER: ("woodcutter",),
+    GID_CLAY_PIT: ("clay pit",),
+    GID_IRON_MINE: ("iron mine",),
+    GID_CROPLAND: ("cropland", "wheat field", "grain field"),
+    GID_WAREHOUSE: ("warehouse",),
+    GID_GRANARY: ("granary",),
+    GID_MAIN_BUILDING: ("main building",),
+    GID_RALLY_POINT: ("rally point",),
+    GID_MARKETPLACE: ("marketplace",),
+    GID_EMBASSY: ("embassy",),
+    GID_BARRACKS: ("barracks",),
+    GID_STABLE: ("stable",),
+    GID_ACADEMY: ("academy",),
+    GID_RESIDENCE: ("residence",),
+    GID_PALACE: ("palace",),
+    GID_TOWN_HALL: ("town hall",),
+}
+
+
+def _queue_item_gid(item) -> int:
+    """gid dell'edificio in coda: quello letto, o dedotto dal nome.
+
+    Le righe coda dei server con UI moderna non espongono il gid: si
+    risolve per insieme di parole — 'Magazzino Livello 1' copre la
+    label 'Magazzino', 'Grande Magazzino' no (tutte le parole della
+    label devono essere presenti e le piu' lunghe vincono: niente
+    match parziale gid 38 -> gid 10).
+    """
+    gid = int(getattr(item, "gid", 0) or 0)
+    if gid > 0:
+        return gid
+    name_words = _label_words(str(getattr(item, "name", "") or ""))
+    if not name_words:
+        return 0
+    labels: list[tuple[int, str]] = list(GID_LABELS.items())
+    for g, aliases in _QUEUE_GID_ALIASES.items():
+        labels.extend((g, a) for a in aliases)
+    labels.sort(key=lambda gl: -len(gl[1]))
+    for g, label in labels:
+        words = _label_words(label)
+        if words and words <= name_words:
+            return g
+    return 0
+
+
 def queued_slot_ids(state: GameState) -> set[int]:
-    """Slot gia' occupati da una costruzione in coda."""
-    return {q.slot_id for q in state.build_queue if q.slot_id > 0}
+    """Slot gia' occupati da una costruzione in coda.
+
+    Oltre allo ``slot_id`` letto dal DOM (``build.php?id=N``), gli item
+    senza slot — tipici del parser dei server con routing moderno —
+    vengono ricondotti allo slot per identita': il gid dell'item
+    (letto o dedotto dal nome) individua i field compatibili e si
+    marca quello al livello piu' basso, cioe' lo slot che mostra il
+    livello pre-upgrade mentre e' in costruzione. Senza questa
+    risoluzione il brain ripropone uno slot gia' occupato e il click
+    fallisce con BTN_NOT_FOUND -> pausa anti-detection a cascata
+    (incidente ts8.x1.international).
+    """
+    out: set[int] = set()
+    taken: set[int] = set()
+    for q in state.build_queue:
+        slot = int(getattr(q, "slot_id", 0) or 0)
+        if slot > 0:
+            out.add(slot)
+            taken.add(slot)
+            continue
+        gid = _queue_item_gid(q)
+        if gid <= 0:
+            continue
+        matches = [
+            f
+            for f in state.fields
+            if f.slot_id not in taken and field_gid(f) == gid
+        ]
+        if not matches:
+            continue
+        best = min(matches, key=lambda f: (int(f.level or 0), f.slot_id))
+        out.add(best.slot_id)
+        taken.add(best.slot_id)
+    return out
 
 
 def queued_level_map(state_or_snapshot) -> dict[int, int]:

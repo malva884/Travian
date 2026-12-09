@@ -2980,6 +2980,13 @@ async def monitor_all_villages(
                             state.resources.production_per_hour or {}
                         ).items()
                     }
+                    # Baseline coda dai sensori: sulla UI moderna il box
+                    # coda non e' presente nella pagina dello slot, quindi
+                    # il count pre-click in _upgrade_field torna None e
+                    # queue_grew resta incalcolabile (QUEUE_UNCONFIRMED
+                    # residui). Il conteggio osservato a inizio ciclo e'
+                    # il riferimento affidabile.
+                    _p["queue_baseline"] = len(state.build_queue)
                     action.params = _p
                 result = await executor.execute(action, village_id=target_vid)
                 _append_history(settings.account_id, state, action)

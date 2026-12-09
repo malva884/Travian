@@ -360,6 +360,55 @@ def _economy_stream(
     return out
 
 
+def _role_stream(
+    state: GameState,
+    settings: Settings,
+    sim_level: dict[int, int],
+    queued: set[int],
+    capital: bool,
+    budget: int,
+) -> list[dict]:
+    """Fallback dorf2: edifici di ruolo bilanciati (ruolo del villaggio).
+
+    Replica ``rule_role_buildings``: parte dagli intenti
+    ``builder.role_intents`` (edifici del ruolo + newbies) e a ogni
+    emissione upgrade il candidato simulato meno livellato —
+    "tutti al 10 prima del 20". Senza questo stream la Scaletta
+    restava vuota sui villaggi maturi (campi al cap, focus disattivo)
+    anche se il builder aveva un upgrade di ruolo pronto.
+    """
+    base = builder.role_intents(state, settings)
+    slots = {f.slot_id: f for f in base if f.slot_id not in queued}
+    out: list[dict] = []
+    while len(out) < budget and slots:
+        cands = [
+            f
+            for f in slots.values()
+            if sim_level.get(f.slot_id, f.level)
+            < _field_max(state, f, capital)
+        ]
+        if not cands:
+            break
+        f = min(
+            cands,
+            key=lambda x: (sim_level.get(x.slot_id, x.level), x.slot_id),
+        )
+        lvl = sim_level.get(f.slot_id, f.level)
+        out.append(
+            _cand(
+                slot=f.slot_id,
+                gid=f.gid if f.gid > 0 else 0,
+                name=builder.field_label(f),
+                frm=lvl,
+                to=lvl + 1,
+                queue="dorf1" if f.is_resource_field else "dorf2",
+                source="role",
+            )
+        )
+        sim_level[f.slot_id] = lvl + 1
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Simulazione temporale
 # ---------------------------------------------------------------------------
@@ -539,11 +588,16 @@ def project_timeline(
     freeze = builder.expansion_freeze(state, settings)
     sys_items = _system_candidates(state, settings, sim_level, queued)
     focus_items: list[dict] = []
+    role_items: list[dict] = []
     econ_items: list[dict] = []
     if not freeze:
         if not grain_lock:
             focus_items = _focus_stream(
                 state, settings, sim_level, sim_gid, queued, capital,
+                budget=_MAX_STREAM_DEPTH,
+            )
+            role_items = _role_stream(
+                state, settings, sim_level, queued, capital,
                 budget=_MAX_STREAM_DEPTH,
             )
         econ_items = _economy_stream(
@@ -601,6 +655,7 @@ def project_timeline(
             "dorf2": iter(
                 [c for c in sys_items if c["queue"] == "dorf2"]
                 + focus_items
+                + role_items
             ),
         }
         heads = {q: next(it, None) for q, it in streams.items()}
@@ -653,8 +708,8 @@ def project_timeline(
             budget -= 1
     else:
         # Binario singolo (popoli non Romani senza Plus): la sequenza
-        # reale e' testa-sistema -> coda prioritaria -> economia.
-        merged = sys_items + focus_items + econ_items
+        # reale e' testa-sistema -> coda prioritaria -> ruolo -> economia.
+        merged = sys_items + focus_items + role_items + econ_items
         for item in merged:
             if budget <= 0:
                 break

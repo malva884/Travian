@@ -98,9 +98,12 @@ def pending_upgrade_reserve(
     (sync caserma <-> builder anche con ``skip_while_building`` off).
 
     - Campi risorsa: stima ``field_upgrade_cost(gid, target_level)``.
-    - Edifici interni: nessuna tabella costi statica — proxy = massimo
-      fra i costi stimati dei 4 tipi di campo allo stesso ``target_level``
-      (stesso ordine di grandezza di un upgrade a quel livello).
+    - Edifici interni con gid noto: ``level_cost(gid, target_level)`` —
+      costi reali degli edifici (crescita 1.28). Usare la tabella dei
+      campi (1.6) sovrastimava di un ordine di grandezza ai livelli medi
+      e azzerava il budget di addestramento (piano sempre vuoto).
+    - Gid ignoto: proxy = massimo fra i costi stimati dei 4 tipi di
+      campo allo stesso ``target_level`` (ordine di grandezza).
     """
     if pending is None:
         return {}
@@ -111,13 +114,29 @@ def pending_upgrade_reserve(
         from .builder import _FIELD_COST_BASE, field_upgrade_cost
     except Exception:  # noqa: BLE001
         return {}
+    try:
+        from .config_engine import level_cost
+    except Exception:  # noqa: BLE001
+        level_cost = None
+
     if getattr(pending, "is_resource_field", False):
         gids = [int(getattr(pending, "gid", 0) or 0)]
+        est_fn = lambda g: field_upgrade_cost(g, level)  # noqa: E731
     else:
+        gid = int(getattr(pending, "gid", 0) or 0)
+        interior = level_cost(gid, level) if (gid > 0 and level_cost) else {}
+        if interior:
+            est = tuple(int(interior.get(k, 0) or 0) for k in _RES_KEYS)
+            out = {k: 0 for k in _RES_KEYS}
+            for idx, key in enumerate(_RES_KEYS):
+                out[key] = max(out[key], int(est[idx] * _UPGRADE_RESERVE_MARGIN))
+            return out
         gids = list(_FIELD_COST_BASE.keys())
+        est_fn = lambda g: field_upgrade_cost(g, level)  # noqa: E731
+
     out = {k: 0 for k in _RES_KEYS}
     for gid in gids:
-        est = field_upgrade_cost(gid, level)
+        est = est_fn(gid)
         if not est:
             continue
         for idx, key in enumerate(_RES_KEYS):

@@ -1,10 +1,11 @@
-# Tema dark "Command Center // Ops Console" (obsidian + cyan)
+# Tema dark "Telegram Dark" (navy telegram + blu accento)
 [theme]
 base = "dark"
-primaryColor = "#06b6d4"
-backgroundColor = "#070b14"
-secondaryBackgroundColor = "#0e1525"
-textColor = "#e2e8f0"
+primaryColor = "#5288c1"
+backgroundColor = "#0e1621"
+secondaryBackgroundColor = "#17212b"
+textColor = "#e8ecef"
+borderColor = "#2b3947"
 font = "sans serif"
 
 [browser]
