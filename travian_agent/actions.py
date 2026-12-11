@@ -4494,12 +4494,15 @@ class ActionExecutor:
     ) -> ActionResult:
         """Accoda un potenziamento unita' in Fucina (smithy_auto_upgrade).
 
-        Naviga a build.php?id=<smithy_slot>, rileva la tribu' dalle icone
-        unita' della pagina, risolve gli slot astratti del preset
-        (infantry_off, ram, ...) nei numeri unita' corretti e clicca il
-        primo upgrade sotto target_level. I link di potenziamento T4
-        portano 'a=<unit>' nell'href, quindi il click avvia il lavoro
-        nella coda ricerca (parallela alla coda costruzioni).
+        Apre lo slot della Fucina su build.php (la route legacy
+        renderizza le icone 'unit uN'; la route moderna 'building?id='
+        non le espone e impedisce il rilevamento tribu'), risolve gli
+        slot astratti del preset (infantry_off, ram, ...) nei numeri
+        unita' corretti e clicca il controllo di potenziamento della
+        riga: link 'a=<unit>' sulla vecchia UI, bottone 'Migliora'/
+        submit di form dove presente.
+        ``unit_levels`` permette un target per singola unita' (la UI lo
+        salva in smithy_auto_upgrade); in mancanza vale ``target_level``.
         """
         params = action.params or {}
         smithy_slot = int(
@@ -4509,6 +4512,7 @@ class ActionExecutor:
             return ActionResult(False, "slot Fucina mancante (smithy_slot)")
         target_level = int(params.get("target_level") or 20)
         wanted_units = list(params.get("units") or [])
+        unit_levels = dict(params.get("unit_levels") or {})
 
         page = self.browser.page
         assert page is not None
@@ -4526,19 +4530,44 @@ class ActionExecutor:
             (args) => {
                 const slots = args.slots || [];
                 const target = args.target_level || 20;
+                const unitLevels = args.unit_levels || {};
                 const slotMap = args.slot_map || {};
                 const busyWords =
-                    /max|pieno|fully|complet|in coda|queue|risorse insufficienti/i;
+                    /\\bmax\\b|pieno|fully|in coda|queue|risorse insufficienti|non abbastanza|not enough/i;
+                const upgradeWords =
+                    /migliora|upgrade|verbess|am[eé]lior|mejorar|forbedr/i;
+                const levelRe =
+                    /(?:livello|level|lvl|stufe|niveau|nivel|liv\\.?)\\s*[:./]?\\s*(\\d{1,2})/i;
+                const isVisible = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                };
+                const numOf = (el) => {
+                    const attrs = [
+                        el.getAttribute('data-unit'),
+                        el.getAttribute('data-unit-id'),
+                        el.getAttribute('data-unitid'),
+                    ].filter(Boolean);
+                    for (const a of attrs) {
+                        const m = String(a).match(/\\b(?:u|t)?(\\d{1,2})\\b/);
+                        if (m) return parseInt(m[1], 10);
+                    }
+                    const c = el.getAttribute('class') || '';
+                    const m = c.match(/\\bu(\\d{1,2})\\b/);
+                    return m ? parseInt(m[1], 10) : null;
+                };
+                const icons = Array.from(document.querySelectorAll(
+                    '[class*="unit u"], [class*="unit_u"], .unit, ' +
+                    '[class*="troopIcon" i], [class*="troop-icon" i], ' +
+                    '[data-unit], [data-unit-id], [data-unitid]'
+                ));
 
                 // 1. Tribu' dalle icone unita' della pagina
                 let tribe = '';
-                for (const el of document.querySelectorAll(
-                    '[class*="unit u"], .unit'
-                )) {
-                    const m = (el.getAttribute('class') || '')
-                        .match(/\\bu(\\d+)\\b/);
-                    if (!m) continue;
-                    const n = parseInt(m[1], 10);
+                for (const el of icons) {
+                    const n = numOf(el);
+                    if (n === null) continue;
                     if (n >= 1 && n <= 10) { tribe = 'romans'; break; }
                     if (n >= 11 && n <= 20) { tribe = 'teutons'; break; }
                     if (n >= 21 && n <= 30) { tribe = 'gauls'; break; }
@@ -4549,47 +4578,164 @@ class ActionExecutor:
 
                 // 2. Insieme unita' richieste (slot astratti o tN/uN diretti)
                 const wanted = new Set();
-                for (const s of slots) {
-                    const k = String(s).trim().toLowerCase();
-                    const direct = k.match(/^[ut](\\d+)$/);
-                    if (direct) { wanted.add(parseInt(direct[1], 10)); continue; }
-                    const mp = slotMap[k];
+                const resolveNum = (k) => {
+                    const key = String(k).trim().toLowerCase();
+                    const direct = key.match(/^[ut](\\d+)$/);
+                    if (direct) return parseInt(direct[1], 10);
+                    const mp = slotMap[key];
                     if (mp && mp[tribe]) {
-                        wanted.add(parseInt(String(mp[tribe]).slice(1), 10));
+                        return parseInt(String(mp[tribe]).slice(1), 10);
                     }
+                    return null;
+                };
+                for (const s of slots) {
+                    const n = resolveNum(s);
+                    if (n !== null && !isNaN(n)) wanted.add(n);
                 }
 
-                // 3. Link di potenziamento unita': T4 usa 'a=<unit>' nel
-                //    contratto della Fucina. Cerca nella riga il livello
-                //    corrente e verifica che sia sotto target.
-                const candidates = [];
-                for (const a of document.querySelectorAll('a[href*="a="]')) {
-                    const href = a.getAttribute('href') || '';
-                    const am = href.match(/[?&]a=(\\d+)/);
-                    if (!am) continue;
-                    const uN = parseInt(am[1], 10);
-                    if (uN < 1 || uN > 30) continue;
-                    if (wanted.size && !wanted.has(uN)) continue;
-                    const row = a.closest(
-                        'tr, li, .buildingDetail, .details, div'
-                    ) || a.parentElement;
-                    const txt = (row && row.innerText) || '';
-                    if (busyWords.test(txt)) continue;
-                    const lm = txt.match(
-                        /(?:livello|level|liv\\.?)\\s*[:.]?\\s*(\\d+)/i
+                // 3. Target per singola unita' (unit_levels dalla UI),
+                //    chiavi 'tN'/'uN' o slot astratti come priority_units.
+                const levelMap = {};
+                for (const k of Object.keys(unitLevels)) {
+                    const n = resolveNum(k);
+                    const lv = parseInt(unitLevels[k], 10);
+                    if (n !== null && !isNaN(lv) && lv > 0) {
+                        levelMap[n] = lv;
+                    }
+                }
+                const targetFor = (uN) => levelMap[uN] || target;
+
+                // 4. Controllo di potenziamento nella riga (contratto
+                //    reale: button.textButtonV1.green.contracting
+                //    'Migliora' con onclick -> /building?id=..&action=
+                //    research&t=tN). Esclusi i bottoni gold 'Scambio
+                //    risorse' (NPC exchange) e purple 'Migliora il 25%
+                //    piu' velocemente' (useVideoFeature), e i link
+                //    help/manual/unitZoom.
+                const badCtl = (c) => {
+                    const s = String(c.className || '') + ' ' +
+                        String(c.getAttribute('onclick') || '') + ' ' +
+                        ((c.innerText || '') + ' ' + (c.value || ''));
+                    return /purple|gold|exchange|video|scambio|veloce|faster|schnell|rapide/i
+                        .test(s) || /useVideo/i.test(s);
+                };
+                const ctlOf = (row) => {
+                    const ctls = Array.from(row.querySelectorAll(
+                        'a[href], a[onclick], button, ' +
+                        'input[type="submit"], input[type="button"], ' +
+                        '[role="button"]'
+                    )).filter(c => isVisible(c) && !badCtl(c) && !(
+                        c.disabled ||
+                        c.getAttribute('disabled') !== null ||
+                        /\\b(disabled|grey|inactive|locked)\\b/i
+                            .test(c.className || '') ||
+                        c.getAttribute('aria-disabled') === 'true'
+                    ));
+                    const link = ctls.find(c => {
+                        const s = (c.getAttribute('href') || '') + ' ' +
+                            (c.getAttribute('onclick') || '');
+                        if (/help|manual|faq|card|unitZoom/i.test(s)) {
+                            return false;
+                        }
+                        return /action=research|[?&](a|t|u)=t?\\d+/
+                            .test(s);
+                    });
+                    if (link) return link;
+                    const btn = ctls.find(c =>
+                        /\\bgreen\\b/.test(String(c.className)) &&
+                        upgradeWords.test(
+                            (c.innerText || '') + ' ' +
+                            (c.value || '') + ' ' +
+                            (c.getAttribute('title') || '')
+                        )
                     );
+                    if (btn) return btn;
+                    const anyBtn = ctls.find(c => upgradeWords.test(
+                        (c.innerText || '') + ' ' + (c.value || '') + ' ' +
+                        (c.getAttribute('title') || '')
+                    ));
+                    if (anyBtn) return anyBtn;
+                    return ctls.find(c => c.closest('form')) || null;
+                };
+
+                // 5. Righe unita' dai loro marker icona; dedup per numero
+                //    unita' (icone doppie nella stessa riga).
+                const rowOf = (el) => el.closest(
+                    'tr, li, .troop, .unitWrapper, .innerTrainUnitBox, ' +
+                    '.research, .item, .details, .buildingDetail'
+                ) || el.parentElement;
+                const candidates = [];
+                const notes = [];
+                const seen = new Set();
+                for (const icon of icons) {
+                    const uN = numOf(icon);
+                    if (uN === null || uN < 1 || uN > 60) continue;
+                    if (seen.has(uN)) continue;
+                    const row = rowOf(icon);
+                    if (!row) continue;
+                    const txt = (row.innerText || '').trim();
+                    if (!txt) continue;
+                    seen.add(uN);
+                    const tag = 'u' + uN;
+                    if (wanted.size && !wanted.has(uN)) {
+                        notes.push(tag + ':not-in-priority');
+                        continue;
+                    }
+                    const lm = txt.match(levelRe);
                     const lvl = lm ? parseInt(lm[1], 10) : null;
-                    if (lvl !== null && lvl >= target) continue;
-                    candidates.push({uN: uN, lvl: lvl, el: a});
+                    if (lvl !== null && lvl >= targetFor(uN)) {
+                        notes.push(tag + '@' + lvl + ':max');
+                        continue;
+                    }
+                    if (busyWords.test(txt) ||
+                        row.querySelector('.errorMessage')) {
+                        notes.push(tag + ':busy/res');
+                        continue;
+                    }
+                    const ctl = ctlOf(row);
+                    if (!ctl) {
+                        notes.push(tag + '@' + (lvl ?? '?') + ':no-ctl');
+                        continue;
+                    }
+                    candidates.push({uN: uN, lvl: lvl, el: ctl});
+                }
+
+                // 6. Fallback legacy: link 'a=<unit>' fuori dalle righe
+                //    icona (vecchia UI T4).
+                if (!candidates.length) {
+                    for (const a of document.querySelectorAll(
+                        'a[href*="a="]'
+                    )) {
+                        const href = a.getAttribute('href') || '';
+                        const am = href.match(/[?&]a=(\\d+)/);
+                        if (!am) continue;
+                        const uN = parseInt(am[1], 10);
+                        if (uN < 1 || uN > 30) continue;
+                        if (wanted.size && !wanted.has(uN)) continue;
+                        const row = a.closest('tr, li') || a.parentElement;
+                        const txt = (row && row.innerText) || '';
+                        if (busyWords.test(txt)) continue;
+                        const lm = txt.match(levelRe);
+                        const lvl = lm ? parseInt(lm[1], 10) : null;
+                        if (lvl !== null && lvl >= targetFor(uN)) continue;
+                        candidates.push({uN: uN, lvl: lvl, el: a});
+                    }
                 }
                 if (!candidates.length) {
                     return {
                         ok: false,
-                        why: 'nessun upgrade fucina disponibile (max/coda/risorse)',
+                        why: 'nessun upgrade fucina disponibile ' +
+                            '(max/coda/risorse)' +
+                            (notes.length
+                                ? ' [' + notes.slice(0, 8).join(', ') + ']'
+                                : ''),
                     };
                 }
                 candidates.sort((a, b) => (a.lvl ?? 999) - (b.lvl ?? 999));
                 const pick = candidates[0];
+                try {
+                    pick.el.scrollIntoView({block: 'center'});
+                } catch (e) { /* noop */ }
                 pick.el.click();
                 return {ok: true, unit: 'u' + pick.uN, level: pick.lvl};
             }
@@ -4597,15 +4743,24 @@ class ActionExecutor:
             {
                 "slots": wanted_units,
                 "target_level": target_level,
+                "unit_levels": unit_levels,
                 "slot_map": TRIBE_UNIT_SLOTS,
             },
         ) or {}
 
         if not outcome.get("ok"):
-            return ActionResult(
-                False,
-                str(outcome.get("why") or "upgrade fucina non disponibile"),
+            why = str(
+                outcome.get("why") or "upgrade fucina non disponibile"
             )
+            # Dump DOM per calibrare i selettori sul markup reale del
+            # server (dedup 6h per codice/slot, mai bloccante).
+            await self._capture(
+                page,
+                "SMITHY_NO_CANDIDATE",
+                village_id=village_id,
+                slot_id=smithy_slot,
+            )
+            return ActionResult(False, why)
 
         await sleep_human(
             self.settings.action_delay_min, self.settings.action_delay_max

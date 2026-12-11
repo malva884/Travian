@@ -2075,6 +2075,38 @@ def _calculate_backoff(attempt: int, base: float = INITIAL_BACKOFF, maximum: flo
     return delay * random.uniform(JITTER_MIN, JITTER_MAX)
 
 
+def _consume_stop_flag(settings: Settings) -> bool:
+    """True se la dashboard ha chiesto lo stop di questo account.
+
+    Rimuove il flag e il pid file: l'orchestratore e' un processo
+    unico, quindi cancellare il pid file e' l'unico modo per segnalare
+    alla dashboard che QUESTO account e' fermo.
+    """
+    stop_file = BASE_DIR / "state" / f"stop_{settings.account_id}.flag"
+    if not stop_file.exists():
+        return False
+    stop_file.unlink(missing_ok=True)
+    (BASE_DIR / "state" / f"agent_{settings.account_id}.pid").unlink(
+        missing_ok=True
+    )
+    return True
+
+
+async def _wait_or_stop(settings: Settings, seconds: float) -> bool:
+    """Sleep a tratti <=5s controllando lo stop flag; True se interrotto.
+
+    Senza di essa STOP_PID dalla dashboard resta ignorato per tutta la
+    durata delle attese lunghe (backoff retry fino a ~300s, pausa per
+    conflitto sessione fino a ~25 min).
+    """
+    deadline = time.monotonic() + max(0.0, seconds)
+    while time.monotonic() < deadline:
+        if _consume_stop_flag(settings):
+            return True
+        await asyncio.sleep(min(5.0, deadline - time.monotonic()))
+    return _consume_stop_flag(settings)
+
+
 # Mappa tipo-movimento -> categoria radar per i sync passivi.
 _RADAR_CAT_IN = {
     "attack": CAT_INCOMING_ATTACK,
@@ -4103,11 +4135,16 @@ async def monitor_all_villages(
                         # Anti-saturazione (spec 2.1): se il villaggio e'
                         # il fondatore designato o la rete feeder gli sta'
                         # spedendo risorse, la riserva 3x colono e' intoccabile.
+                        # Vale solo con auto_expand attivo: col modulo
+                        # espansione spento i coloni non verranno mai
+                        # addestrati e la riserva bloccherebbe per sempre
+                        # il rimpiazzo truppe sul founder nominale.
                         founder_cfg = (
                             settings.expansion.founder_village or ""
                         ).strip()
                         reserve_settlers = bool(
-                            founder_cfg
+                            getattr(settings.expansion, "auto_expand", False)
+                            and founder_cfg
                             and founder_cfg in (vname, str(target_vid))
                         ) or bool(
                             expansion_mgr is not None
@@ -4429,6 +4466,9 @@ async def monitor_all_villages(
                                     ),
                                     "units": list(
                                         smithy_cfg.get("priority_units") or []
+                                    ),
+                                    "unit_levels": dict(
+                                        smithy_cfg.get("unit_levels") or {}
                                     ),
                                 },
                                 reason=(
@@ -5242,15 +5282,7 @@ async def run_single_account_loop(
 
                 # 0.1 Stop selettivo per-account (flag creato dalla dashboard GUI):
                 # termina solo questo task, lasciando attivi gli altri account.
-                stop_file = BASE_DIR / "state" / f"stop_{settings.account_id}.flag"
-                if stop_file.exists():
-                    stop_file.unlink(missing_ok=True)
-                    # Il PID puo' essere condiviso con altri account (orchestratore
-                    # unico): rimuovere il file e' l'unico modo per segnalare alla
-                    # dashboard che QUESTO account e' fermo.
-                    (BASE_DIR / "state" / f"agent_{settings.account_id}.pid").unlink(
-                        missing_ok=True
-                    )
+                if _consume_stop_flag(settings):
                     logger.info("%s Stop richiesto dalla dashboard. Uscita.", prefix)
                     return
 
@@ -5521,9 +5553,15 @@ async def run_single_account_loop(
                 )
                 browser.reset_session_tracking()
                 try:
-                    await asyncio.sleep(
-                        settings.session_conflict_pause_minutes * 60.0
-                    )
+                    if await _wait_or_stop(
+                        settings,
+                        settings.session_conflict_pause_minutes * 60.0,
+                    ):
+                        logger.info(
+                            "%s Stop richiesto dalla dashboard. Uscita.",
+                            prefix,
+                        )
+                        return
                 except asyncio.CancelledError:
                     logger.info(
                         "%s Ciclo interrotto durante la pausa sessione.",
@@ -5566,7 +5604,12 @@ async def run_single_account_loop(
                     return
 
                 try:
-                    await asyncio.sleep(backoff_wait)
+                    if await _wait_or_stop(settings, backoff_wait):
+                        logger.info(
+                            "%s Stop richiesto dalla dashboard. Uscita.",
+                            prefix,
+                        )
+                        return
                 except asyncio.CancelledError:
                     logger.info("%s Ciclo interrotto durante l'attesa di backoff.", prefix)
                     break

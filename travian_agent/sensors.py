@@ -1954,6 +1954,13 @@ class TravianParser:
                 // Salta header/footer del box.
                 if (/movimenti|troop movements|bewegung/i.test(rowText) &&
                     rowText.length < 40) return;
+                // Orologio del server nel footer della sidebar
+                // ('Ora del server: 16:22:02 (UTC)'): l'HH:MM:SS
+                // verrebbe letto come countdown e genererebbe un
+                // attacco 'unknown' fantasma.
+                if (/ora del server|server\\s?time|serverzeit|hora del servidor|czas serwera/i.test(rowText)) {
+                    return;
+                }
                 const timerEl = row.querySelector(
                     '.timer, span.timer, .dur'
                 );

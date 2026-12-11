@@ -129,8 +129,11 @@ def compute_threat_level(profile: "AttackerProfile") -> str:
     # Molti raid ripetuti sui nostri villaggi -> assalitore regolare.
     if n >= 4 and sum(1 for s in styles if s == STYLE_RAID) >= math.ceil(n * 0.6):
         return THREAT_MEDIUM
+    # Attenzione: STYLE_UNKNOWN (composizione attaccante non leggibile
+    # dal report) NON e' prova di innocenza — contarlo come fake/scout
+    # faceva declassare attacchi reali dopo 3 report illeggibili.
     if n >= _MIN_SAMPLES_FOR_DOWNGRADE and all(
-        s in (STYLE_FAKE, STYLE_SCOUT, STYLE_UNKNOWN) for s in styles
+        s in (STYLE_FAKE, STYLE_SCOUT) for s in styles
     ):
         return THREAT_LOW
     if n:

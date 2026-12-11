@@ -291,6 +291,17 @@ async def navigate_via_dom(page: Page, path: str) -> bool:
     return False
 
 
+# User-Agent Chrome desktop: il CDN (cdn.legends.travian.com) risponde
+# 403 alla UA headless di Playwright ("HeadlessChrome/...") → i bundle
+# JS/CSS restano bloccati (ERR_BLOCKED_BY_ORB) e la login React non si
+# monta mai (form di login assente → loop "Login automatico fallito").
+_DESKTOP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+
 class TravianBrowser:
     """Gestisce il ciclo di vita del browser e l'autenticazione."""
 
@@ -325,6 +336,7 @@ class TravianBrowser:
         context_kwargs: dict = {
             "locale": self.settings.browser_locale,
             "viewport": {"width": 1920, "height": 1080},
+            "user_agent": _DESKTOP_UA,
         }
         if self.settings.state_file.exists():
             context_kwargs["storage_state"] = str(self.settings.state_file)
@@ -497,6 +509,17 @@ class TravianBrowser:
         logger.info("Sessione assente/scaduta: login automatico")
         await self.goto(selectors.PATH_LOGIN)
 
+        # La login e' una React app: gli input compaiono quando i bundle
+        # JS montano il form (dopo domcontentloaded). Il banner CMP puo'
+        # coprire la scena — va chiuso prima di cercare i campi.
+        await self._dismiss_cookie_banner()
+        try:
+            await self.page.wait_for_selector(
+                ",".join(selectors.LOGIN_USERNAME_INPUT), timeout=15000
+            )
+        except PlaywrightTimeoutError:
+            pass
+
         username_input = await self._first(selectors.LOGIN_USERNAME_INPUT)
         password_input = await self._first(selectors.LOGIN_PASSWORD_INPUT)
         if username_input is None or password_input is None:
@@ -534,6 +557,46 @@ class TravianBrowser:
             )
         logger.info("Login automatico riuscito")
         self._had_session = True
+
+    async def _dismiss_cookie_banner(self) -> None:
+        """Chiude il banner consentmanager (shadow DOM) se presente.
+
+        Usa 'Rifiuta tutto': niente cookie di tracciamento; i bundle di
+        gioco e la login sono funzionalita' necessarie, non gated.
+        """
+        assert self.page is not None
+        try:
+            await self.page.evaluate(
+                """() => {
+                    try {
+                        if (typeof window.__cmp === 'function') {
+                            window.__cmp('rejectAll');
+                        }
+                    } catch (e) {}
+                    const labels = ['Rifiuta tutto', 'Reject all'];
+                    const roots = [];
+                    document.querySelectorAll('*').forEach(el => {
+                        if (el.shadowRoot) roots.push(el.shadowRoot);
+                    });
+                    for (const root of roots) {
+                        for (const b of root.querySelectorAll(
+                            'a, button, div[role="button"]')) {
+                            const t = (b.textContent || '').trim();
+                            if (labels.some(x => t.startsWith(x))) {
+                                b.click(); return;
+                            }
+                        }
+                    }
+                    for (const b of document.querySelectorAll('button, a')) {
+                        const t = (b.textContent || '').trim();
+                        if (labels.some(x => t.startsWith(x))) {
+                            b.click(); return;
+                        }
+                    }
+                }"""
+            )
+        except Exception:  # noqa: BLE001 - best effort
+            logger.debug("Dismiss banner cookie non riuscito", exc_info=True)
 
     async def wait_for_manual_login(self, timeout: float = 300.0) -> None:
         """Attende che l'utente completi il login nel browser.

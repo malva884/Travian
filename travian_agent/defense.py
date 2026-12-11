@@ -404,7 +404,11 @@ class DefenseManager:
             if prof is None:
                 kept.append(mv)
                 continue
-            if prof.threat_level == THREAT_LOW:
+            # Il profilo 'unknown' e' un secchio condiviso da TUTTI gli
+            # attaccanti non identificati (senza nome/coordinate): i suoi
+            # record appartengono a villaggi diversi e non possono
+            # provare che QUESTO attacco sia innocuo — mai declassare.
+            if prof.key != "unknown" and prof.threat_level == THREAT_LOW:
                 self._audit_event(
                     "THREAT_DOWNGRADED",
                     "SKIPPED",

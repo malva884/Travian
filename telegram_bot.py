@@ -20,6 +20,7 @@ Avvio: ``python telegram_bot.py`` — con interrupt Ctrl+C per fermarlo.
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -92,6 +93,57 @@ def _alert_interval() -> float:
         return max(15.0, float(os.getenv("TELEGRAM_ALERT_INTERVAL", "60")))
     except ValueError:
         return 60.0
+
+
+# ---------------------------------------------------------------------------
+# PID file: condiviso con il command server (stato UI, start/stop, anti-doppio)
+# ---------------------------------------------------------------------------
+PID_FILE = BASE_DIR / "state" / "telegram_bot.pid"
+
+
+def _pid_alive(pid: int) -> bool:
+    """True se il processo con quel PID esiste (senza inviare segnali)."""
+    if sys.platform == "win32":
+        import ctypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _read_live_pid(path: Path) -> int | None:
+    """PID vivo registrato nel pid file; None se assente o stale."""
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip())
+    except (ValueError, OSError):
+        return None
+    return pid if _pid_alive(pid) else None
+
+
+def _remove_pid_file(path: Path) -> None:
+    """Rimuove il pid file solo se contiene il PID di questo processo."""
+    try:
+        if int(path.read_text(encoding="utf-8").strip()) == os.getpid():
+            path.unlink(missing_ok=True)
+    except (ValueError, OSError):
+        pass
+
+
+def _register_pid(path: Path) -> bool:
+    """Scrive il pid file; False se un'altra istanza viva e' registrata."""
+    existing = _read_live_pid(path)
+    if existing is not None and existing != os.getpid():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(os.getpid()), encoding="utf-8")
+    atexit.register(_remove_pid_file, path)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1619,6 +1671,13 @@ def run() -> int:
         print(
             "TELEGRAM_CHAT_ID mancante: il bot si rifiuta di partire senza "
             "whitelist (aggiungi il tuo user id in .env)",
+            file=sys.stderr,
+        )
+        return 1
+    if not _register_pid(PID_FILE):
+        print(
+            f"Telegram bot gia' in esecuzione "
+            f"(pid {_read_live_pid(PID_FILE)}): uscita",
             file=sys.stderr,
         )
         return 1

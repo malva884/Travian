@@ -30,6 +30,7 @@ import logging
 import mimetypes
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -40,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .config import ACCOUNTS_FILE, BASE_DIR
+from .config import ACCOUNTS_FILE, BASE_DIR, get_raw_env
 from . import debug_trace
 from .telemetry import (
     SUPPORTED_COMMANDS,
@@ -216,6 +217,96 @@ def _start_agent(acc_id: str, options: dict | None = None) -> bool:
     except OSError as exc:
         logger.warning("Avvio agente %s fallito: %s", acc_id, exc)
         return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Bot Telegram: processo figlio gestito dal server. Il pid file
+# (state/telegram_bot.pid) e' scritto dal bot stesso all'avvio — vale sia
+# per l'avvio da UI/auto-start sia per quello manuale da terminale.
+# ---------------------------------------------------------------------------
+TELEGRAM_PID_FILE = STATE_DIR / "telegram_bot.pid"
+TELEGRAM_LOG_FILE = STATE_DIR / "telegram_bot.log"
+
+
+def _telegram_env() -> dict[str, str]:
+    """os.environ + valori grezzi di .env (l'ambiente reale ha precedenza)."""
+    env = get_raw_env(BASE_DIR / ".env")
+    env.update(os.environ)
+    return env
+
+
+def _telegram_bot_pid() -> int | None:
+    """PID vivo del bot dal pid file; pulisce il file se stale."""
+    try:
+        pid = int(TELEGRAM_PID_FILE.read_text(encoding="utf-8").strip())
+    except (ValueError, OSError):
+        TELEGRAM_PID_FILE.unlink(missing_ok=True)
+        return None
+    if _pid_alive(pid):
+        return pid
+    TELEGRAM_PID_FILE.unlink(missing_ok=True)
+    return None
+
+
+def _telegram_bot_status() -> dict:
+    """Stato bot per la UI: processo + completezza della config .env."""
+    env = _telegram_env()
+    token = bool(env.get("TELEGRAM_BOT_TOKEN", "").strip())
+    chat = bool(env.get("TELEGRAM_CHAT_ID", "").strip())
+    pid = _telegram_bot_pid()
+    return {
+        "running": pid is not None,
+        "pid": pid,
+        "configured": token and chat,
+        "token_set": token,
+        "chat_id_set": chat,
+    }
+
+
+def _start_telegram_bot() -> tuple[bool, str]:
+    """Avvia telegram_bot.py come subprocess detached. Ritorna (ok, reason)."""
+    if _telegram_bot_pid() is not None:
+        return False, "gia' in esecuzione"
+    env = _telegram_env()
+    missing = [
+        k for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
+        if not env.get(k, "").strip()
+    ]
+    if missing:
+        return False, "config mancante in .env: " + ", ".join(missing)
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        log_f = open(TELEGRAM_LOG_FILE, "a", encoding="utf-8")
+        log_f.write(f"\n--- AVVIO BOT TELEGRAM: {datetime.now()} ---\n")
+        log_f.flush()
+        subprocess.Popen(
+            [sys.executable, "-u", "telegram_bot.py"],
+            cwd=str(BASE_DIR),
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            env=env,
+            creationflags=(
+                subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            ),
+        )
+    except OSError as exc:
+        logger.warning("Avvio bot Telegram fallito: %s", exc)
+        return False, str(exc)
+    return True, ""
+
+
+def _stop_telegram_bot() -> bool:
+    """Termina il processo del bot (SIGTERM → TerminateProcess su Windows)."""
+    pid = _telegram_bot_pid()
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as exc:
+        logger.warning("Stop bot Telegram (pid %s) fallito: %s", pid, exc)
+        return False
+    TELEGRAM_PID_FILE.unlink(missing_ok=True)
     return True
 
 
@@ -1056,7 +1147,17 @@ def _state_from_snapshot(snap: dict, village_name: str = ""):
             )
         )
 
-    state.incoming_attacks = len(target.get("incoming_attacks") or [])
+    # La lista incoming_attacks dello snapshot e' in realta' TUTTI i
+    # movimenti in entrata (ritorni di raid, mercanti, rinforzi
+    # inclusi): il conteggio numerico per il brain deve restare solo
+    # sui tipi ostili — stessa soglia di under_raid_pressure e di
+    # IncomingAttack.is_threat.
+    state.incoming_attacks = sum(
+        1
+        for m in (target.get("incoming_attacks") or [])
+        if isinstance(m, dict)
+        and str(m.get("type") or "") in ("attack", "raid", "unknown")
+    )
     state.village_name = str(target.get("name") or "")
     try:
         state.village_id = int(target.get("id") or 0)
@@ -2418,6 +2519,9 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
         if route == "/api/workers":
             self._send_json(_worker_rows())
             return
+        if route == "/api/telegram-bot":
+            self._send_json(_telegram_bot_status())
+            return
         if route == "/api/accounts":
             self._send_json({
                 "headed_available": _headed_available(),
@@ -2501,6 +2605,44 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         route = parsed.path.rstrip("/")
+        if route == "/api/telegram-bot":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                self._send_json({"error": "invalid json"}, status=400)
+                return
+            op = str(body.get("op") or "").strip().lower()
+            if op == "start":
+                if _telegram_bot_pid() is not None:
+                    ok, reason = True, "gia' in esecuzione"
+                else:
+                    ok, reason = _start_telegram_bot()
+            elif op == "stop":
+                ok = _stop_telegram_bot()
+                reason = "" if ok else "non in esecuzione"
+            elif op == "restart":
+                _stop_telegram_bot()
+                for _ in range(20):
+                    if _telegram_bot_pid() is None:
+                        break
+                    time.sleep(0.1)
+                ok, reason = _start_telegram_bot()
+            else:
+                self._send_json(
+                    {"status": "rejected", "reason": f"op '{op}' non valida"},
+                    status=400,
+                )
+                return
+            payload = _telegram_bot_status()
+            payload["status"] = "ok" if ok else "rejected"
+            if reason:
+                payload["reason"] = reason
+            self._send_json(payload, status=200 if ok else 400)
+            return
         if route == "/api/debug/simulate":
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -2670,4 +2812,11 @@ def start_command_server(port: int = COMMAND_PORT) -> bool:
             host,
             port,
         )
+        # Il bot Telegram fa parte della UI: parte insieme al command
+        # server se la config .env e' completa (idempotente via pid file).
+        ok, reason = _start_telegram_bot()
+        if ok:
+            logger.info("Bot Telegram avviato (log: %s)", TELEGRAM_LOG_FILE)
+        elif "config mancante" not in reason:
+            logger.info("Bot Telegram non avviato: %s", reason)
         return True

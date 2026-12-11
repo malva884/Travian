@@ -219,6 +219,15 @@
             ■ Ferma tutto
           </button>
         </div>
+        <div class="flex items-center justify-between gap-2 pt-2 mt-1 border-t border-slate-700/40">
+          <span class="inline-flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
+            <span id="tg-dot" class="w-1.5 h-1.5 rounded-full bg-slate-500"></span>
+            <span id="tg-label">Telegram · —</span>
+          </span>
+          <button id="btn-telegram" onclick="toggleTelegramBot()" class="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 font-mono text-[10px] font-semibold transition">
+            ▶ Bot
+          </button>
+        </div>
       </div>
 
       <div class="text-[10px] font-mono text-slate-500 px-1">
@@ -3799,9 +3808,16 @@
     // WAR ROOM
     // =========================================================================
     function renderWarRoom() {
+      const HOSTILE = new Set(['attack', 'raid', 'unknown']);
       const inc = [];
       (appState.villages || []).forEach(v => {
-        (v.incoming_attacks || []).forEach(a => inc.push({ ...a, village: v }));
+        // incoming_attacks include anche rientri/mercanti/rinforzi:
+        // l'allerta conta solo i movimenti potenzialmente ostili.
+        (v.incoming_attacks || []).forEach(a => {
+          if (HOSTILE.has(String(a.type || 'unknown'))) {
+            inc.push({ ...a, village: v });
+          }
+        });
       });
       const panel = document.getElementById('war-alert-panel');
       const badge = document.getElementById('war-alert-badge');
@@ -4915,6 +4931,59 @@
     async function refreshWorkerPanel() {
       const data = await window.TravianOpsAPI.fetchWorkers();
       renderWorkerPanel(data);
+      refreshTelegramBot();
+    }
+
+    // Bot Telegram: stesso lifecycle dei worker. Il pid file e' scritto
+    // dal bot stesso, quindi lo stato riflette anche avvii manuali;
+    // il command server lo auto-avvia insieme alla UI se .env e' completo.
+    function renderTelegramBot(data) {
+      appState.telegramBot = data || null;
+      const dot = document.getElementById('tg-dot');
+      const label = document.getElementById('tg-label');
+      const btn = document.getElementById('btn-telegram');
+      if (!dot || !label || !btn) return;
+      const running = !!(data && data.running);
+      const configured = !data || data.configured !== false;
+      dot.className = `w-1.5 h-1.5 rounded-full ${running ? 'bg-emerald-400' : 'bg-slate-500'}`;
+      label.textContent = running
+        ? `Telegram · pid ${data.pid}`
+        : (data && !configured ? 'Telegram · no .env' : 'Telegram · fermo');
+      btn.textContent = running ? '■ Stop bot' : '▶ Bot';
+      btn.disabled = !running && !configured;
+      btn.className = `px-2 py-1 rounded-lg font-mono text-[10px] font-semibold transition border disabled:opacity-40 disabled:cursor-not-allowed ${running
+        ? 'bg-red-500/15 hover:bg-red-500/25 text-red-300 border-red-500/35'
+        : 'bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border-sky-500/35'}`;
+    }
+
+    async function refreshTelegramBot() {
+      try {
+        const res = await fetch(`${window.TravianOpsAPI.baseUrl}/api/telegram-bot`);
+        renderTelegramBot(res.ok ? await res.json() : null);
+      } catch (_) {
+        renderTelegramBot(null);
+      }
+    }
+
+    async function toggleTelegramBot() {
+      const running = !!(appState.telegramBot && appState.telegramBot.running);
+      const op = running ? 'stop' : 'start';
+      try {
+        const res = await fetch(`${window.TravianOpsAPI.baseUrl}/api/telegram-bot`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ op }),
+        });
+        const data = await res.json().catch(() => null);
+        if (data && res.ok && data.status === 'ok') {
+          notify(op === 'start' ? 'Bot Telegram avviato' : 'Bot Telegram fermato', 'emerald');
+        } else {
+          notify(`Bot Telegram: ${(data && data.reason) || 'richiesta fallita'}`, 'amber');
+        }
+      } catch (_) {
+        notify('Bot Telegram: server irraggiungibile', 'red');
+      }
+      setTimeout(refreshTelegramBot, 800);
     }
 
     async function toggleGlobalPause() {
