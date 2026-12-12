@@ -11,6 +11,7 @@ from travian_agent.brain import (
     rule_building_focus,
     rule_grain_safety,
     rule_role_buildings,
+    rule_upgrade_storage,
     rule_upgrade_weakest_field,
     rule_wait,
 )
@@ -638,6 +639,94 @@ class TestStorageQueuedAndPrereqResolution:
                        granary_capacity=5000)
         state.fields = _village_fields()  # campo grano a livello 4
         assert rule_building_focus(state, s) is None
+
+
+# ---------------------------------------------------------------------------
+# Risoluzione slot degli item in coda senza slot_id (parser UI moderna)
+# ---------------------------------------------------------------------------
+
+class TestQueuedSlotResolution:
+    """Regressione ts8.x1.international: le righe coda lette senza
+    ``slot_id`` rendevano invisibile lo slot in costruzione — il brain
+    riproponeva il Magazzino sullo stesso slot e il click finiva in
+    BTN_NOT_FOUND -> pausa anti-detection a cascata."""
+
+    def test_slot_resolved_by_name(self):
+        """Item 'Magazzino Livello 1' senza slot/gid: risolto al Magazzino."""
+        state = _state()
+        state.fields = _village_fields()
+        state.build_queue = [
+            BuildQueueItem(name="Magazzino Livello 1", level=1,
+                           is_resource_field=False, slot_id=0, gid=0),
+        ]
+        assert builder.queued_slot_ids(state) == {25}
+
+    def test_slot_resolved_by_gid(self):
+        """Senza slot ma con gid letto: match diretto sul field."""
+        state = _state()
+        state.fields = _village_fields()
+        state.build_queue = [
+            BuildQueueItem(name="???", level=1,
+                           is_resource_field=False, slot_id=0,
+                           gid=GID_WAREHOUSE),
+        ]
+        assert builder.queued_slot_ids(state) == {25}
+
+    def test_lowest_level_wins_same_gid(self):
+        """Piu' edifici dello stesso gid: quello in costruzione mostra
+        il livello pre-upgrade -> si marca il piu' basso."""
+        state = _state()
+        state.fields = _village_fields()
+        state.fields.append(
+            Field(slot_id=31, name="Magazzino", level=6,
+                  gid=GID_WAREHOUSE)
+        )
+        state.build_queue = [
+            BuildQueueItem(name="Magazzino Livello 4", level=4,
+                           is_resource_field=False, slot_id=0, gid=0),
+        ]
+        assert builder.queued_slot_ids(state) == {25}
+
+    def test_great_warehouse_not_confused_with_warehouse(self):
+        """'Grande Magazzino' non deve risolversi come Magazzino (gid 38!=10)."""
+        from travian_agent.building_prereqs import GID_GREAT_WAREHOUSE
+        state = _state()
+        state.fields = _village_fields()
+        state.fields.append(
+            Field(slot_id=31, name="Grande Magazzino", level=3,
+                  gid=GID_GREAT_WAREHOUSE)
+        )
+        state.build_queue = [
+            BuildQueueItem(name="Grande Magazzino Livello 4", level=4,
+                           is_resource_field=False, slot_id=0, gid=0),
+        ]
+        assert builder.queued_slot_ids(state) == {31}
+
+    def test_unknown_item_unresolved(self):
+        """Nome irriconoscibile: nessuna risoluzione (comportamento invariato)."""
+        state = _state()
+        state.fields = _village_fields()
+        state.build_queue = [
+            BuildQueueItem(name="Edificio ignoto",
+                           is_resource_field=False, slot_id=0, gid=0),
+        ]
+        assert builder.queued_slot_ids(state) == set()
+
+    def test_storage_rule_skips_queued_slot(self):
+        """Magazzino gia' in costruzione (item senza slot): la regola
+        storage non lo ripropone tra i candidati."""
+        state = _state(
+            wood=950, clay=100, iron=100, crop=4800,
+            warehouse_capacity=1000, granary_capacity=5000,
+        )
+        state.fields = _village_fields()
+        state.build_queue = [
+            BuildQueueItem(name="Magazzino Livello 1", level=1,
+                           is_resource_field=False, slot_id=0, gid=0),
+        ]
+        action = rule_upgrade_storage(state, _settings())
+        assert action is not None
+        assert 25 not in action.params["candidates"]
 
 
 # ---------------------------------------------------------------------------

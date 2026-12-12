@@ -73,25 +73,30 @@ def test_snapshot_normalization_legacy_record():
 
 
 def test_storage_auto_inserted_before_costly_step():
-    """Residenza 10 (costo > 800) su villaggio fresco -> upgrade
+    """Step con costo oltre la capienza corrente -> upgrade
     Magazzino/Granaio inseriti PRIMA dello step."""
     gen = generate_role_config(_fresh_village(), "founder")
-    keys = [s["key"] for s in gen["building_queue"]]
-    res_pos = keys.index("residence")
-    wh_positions = [i for i, k in enumerate(keys) if k == "warehouse"]
-    gr_positions = [i for i, k in enumerate(keys) if k == "granary"]
-    # Almeno un upgrade storage oltre quelli del preset, e tutti prima
-    # della Residenza nel punto in cui servono.
     assert gen["storage_auto_inserted"], (
-        "Atteso auto-inserimento storage per la Residenza 10"
+        "Atteso auto-inserimento storage: il primo livello degli step"
+        " costa piu' della capienza base 800"
     )
-    inserted_pos = [
-        i for i, s in enumerate(gen["building_queue"])
-        if s["key"] in ("warehouse", "granary")
-        and s["target_level"] > 10
-    ]
-    assert inserted_pos, "Atteso storage oltre livello 10 in coda"
-    assert min(inserted_pos) < res_pos
+    # Ogni inserimento registrato compare in coda prima dello step che
+    # lo richiede (chiave `before` nel record auto-inserito).
+    for ins in gen["storage_auto_inserted"]:
+        ins_pos = next(
+            i for i, s in enumerate(gen["building_queue"])
+            if s["key"] == ins["key"]
+            and s["target_level"] == ins["target_level"]
+        )
+        before_pos = next(
+            i for i, s in enumerate(gen["building_queue"])
+            if s["key"] == ins["before"]
+            and s["target_level"] > ins["target_level"]
+        )
+        assert ins_pos < before_pos, (
+            f"Inserito {ins['key']} {ins['target_level']} dopo "
+            f"{ins['before']}: l'upgrade storage deve precedere"
+        )
 
 
 def test_no_storage_insert_when_capacity_sufficient():
@@ -251,6 +256,10 @@ def test_cost_time_helpers():
     c5 = level_cost(GID_WAREHOUSE, 5)
     assert c1["wood"] > 0
     assert c5["wood"] > c1["wood"]
+    # Crescita reale degli edifici interni ~x1.28/livello (misurata sui
+    # costi in gioco, fixture captured/): Residenza lv2 = base x1.28.
+    c_res2 = level_cost(GID_RESIDENCE, 2)
+    assert c_res2["wood"] == int(580 * 1.28)
     t1 = level_time_hours(GID_WAREHOUSE, 1, mb_level=1)
     t1_fast = level_time_hours(GID_WAREHOUSE, 1, mb_level=20)
     assert t1_fast < t1

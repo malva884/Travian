@@ -5288,6 +5288,10 @@ async def run_single_account_loop(
 
                 # 0.2 Controllo interruttore di pausa d'emergenza (creato dalla dashboard GUI)
                 pause_file = BASE_DIR / "state" / f"pause_{settings.account_id}.flag"
+                # Flag stop per i controlli nei loop di attesa sottostanti
+                # (ciclo + sonno notturno): la rimozione/consumo resta a
+                # carico di _consume_stop_flag sopra.
+                stop_file = BASE_DIR / "state" / f"stop_{settings.account_id}.flag"
                 if pause_file.exists():
                     logger.info("%s Agente in PAUSA (trovato %s). Attesa 10s...", prefix, pause_file.name)
                     await asyncio.sleep(10.0)

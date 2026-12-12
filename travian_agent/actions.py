@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -2029,6 +2030,7 @@ class ActionExecutor:
         # --- fase 2: attesa chiusura autonoma a fine video ---
         start = time.time()
         ended_since: float | None = None
+        notice_since: float | None = None
         while time.time() - start < max_wait_seconds:
             popup_open = False
             try:
@@ -2044,6 +2046,51 @@ class ActionExecutor:
                 logger.debug("Popup video chiuso")
                 return True
 
+            # Video impossibile: Travian mostra '.videoNotice' quando i
+            # cookie di terze parti sono rifiutati o l'ad e' bloccato.
+            # ATTENZIONE: il notice e' presente nel markup del dialog fin
+            # dall'apertura (hint statico) — serve un periodo di grazia
+            # per lasciare all'ad SDK il tempo di montare <video>/iframe
+            # in #videoArea. Bail solo se dopo ~30s non c'e' traccia di ad.
+            try:
+                ad_state = await page.evaluate(
+                    """() => {
+                        const n = document.querySelector(
+                            '#videoFeature .videoNotice, .videoNotice'
+                        );
+                        const area = document.querySelector('#videoArea');
+                        const hasAd = !!(
+                            area && area.querySelector('video, iframe')
+                        ) || !!document.querySelector(
+                            '#videoFeature video, .videoWrapper video'
+                        );
+                        return {
+                            notice: !!(
+                                n && n.getBoundingClientRect().width > 0
+                            ),
+                            hasAd: hasAd
+                        };
+                    }"""
+                )
+            except Exception:  # noqa: BLE001
+                ad_state = None
+            if (
+                ad_state
+                and ad_state.get("notice")
+                and not ad_state.get("hasAd")
+            ):
+                if notice_since is None:
+                    notice_since = time.time()
+                elif time.time() - notice_since > 30:
+                    await self._close_ad_overlay(page)
+                    logger.warning(
+                        "Video ad non caricato dopo 30s (cookie terze "
+                        "parti rifiutati o ad bloccato): chiusura dialog"
+                    )
+                    return False
+            else:
+                notice_since = None
+
             if ended_since is None and await self._video_ended_anywhere(page):
                 ended_since = time.time()
                 logger.debug("Video terminato: attesa chiusura popup")
@@ -2058,10 +2105,71 @@ class ActionExecutor:
 
             await asyncio.sleep(1.5)
 
-        # Timeout: popup mai chiuso -> chiusura forzata e segnala fallimento
+        # Timeout: popup mai chiuso -> dump diagnostico, chiusura
+        # forzata e segnala fallimento.
+        await self._dump_video_ad_debug(page)
         await self._close_ad_overlay(page)
         logger.warning("Popup video non chiuso entro %.0fs", max_wait_seconds)
         return False
+
+    async def _dump_video_ad_debug(self, page) -> None:
+        """HTML + screenshot del dialog ad bloccato in debug/<account>/.
+
+        Stesso pattern di _dump_raid_debug: sui server dove il video
+        bonus non si accredita mai serve il markup reale del popup per
+        capire come chiuderlo / rilevare la fine del video.
+        """
+        try:
+            debug_dir = getattr(self.settings, "debug_dir", None)
+            if debug_dir is None:
+                return
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%H%M%S")
+            (debug_dir / f"video_ad_stuck_{stamp}.html").write_text(
+                await page.content(), encoding="utf-8"
+            )
+            await page.screenshot(
+                path=str(debug_dir / f"video_ad_stuck_{stamp}.png"),
+                full_page=True,
+            )
+            # Stato video/iframe utile a capire perche' non chiude:
+            # autoplay bloccato, ad in iframe cross-origin, ecc.
+            info = await page.evaluate(
+                """
+                () => {
+                    const vids = Array.from(
+                        document.querySelectorAll('video')
+                    ).map(v => ({
+                        paused: v.paused, ended: v.ended,
+                        dur: v.duration, cur: v.currentTime,
+                        muted: v.muted, src: (v.currentSrc || '').slice(0, 120)
+                    }));
+                    const iframes = Array.from(
+                        document.querySelectorAll('iframe')
+                    ).map(f => (f.src || '').slice(0, 160));
+                    const dialogs = Array.from(document.querySelectorAll(
+                        '.dialog, .popupWrapper, .modalDialog, ' +
+                        '[role="dialog"], .overlay, .modal'
+                    )).map(d => ({
+                        cls: (d.className || '').slice(0, 80),
+                        visible: d.getBoundingClientRect().width > 80
+                    }));
+                    const pages = [];
+                    return { videos: vids, iframes: iframes,
+                             dialogs: dialogs };
+                }
+                """
+            )
+            (debug_dir / f"video_ad_stuck_{stamp}.json").write_text(
+                json.dumps(info, indent=1, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            logger.warning(
+                "Video ad bloccato: dump in %s",
+                debug_dir / f"video_ad_stuck_{stamp}.html",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Dump video ad fallito: %s", exc)
 
     async def _video_ended_anywhere(self, page) -> bool:
         """True se un <video> (pagina o iframe ad) ha raggiunto la fine."""
@@ -2098,6 +2206,8 @@ class ActionExecutor:
                         const hasAd = d.querySelector('video') || d.querySelector(
                             'iframe[src*="ad" i], iframe[src*="video" i], ' +
                             'iframe[src*="azerion" i], iframe[src*="ima" i]'
+                        ) || d.querySelector(
+                            '.videoNotice, #videoFeature, .videoWrapper'
                         );
                         if (!hasAd) continue;
                         const c = d.querySelector(

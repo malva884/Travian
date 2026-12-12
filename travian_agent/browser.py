@@ -561,19 +561,24 @@ class TravianBrowser:
     async def _dismiss_cookie_banner(self) -> None:
         """Chiude il banner consentmanager (shadow DOM) se presente.
 
-        Usa 'Rifiuta tutto': niente cookie di tracciamento; i bundle di
-        gioco e la login sono funzionalita' necessarie, non gated.
+        Default 'Rifiuta tutto': niente cookie di tracciamento.
+        Se l'account ha ``accept_third_party_cookies`` attivo (necessario
+        per i video ad: bonus +15% e speedup costruzione) usa
+        'Accetta tutto'/acceptAll — altrimenti i video non caricano.
         """
         assert self.page is not None
+        accept = bool(getattr(self.settings, "accept_third_party_cookies", False))
         try:
             await self.page.evaluate(
-                """() => {
+                """(accept) => {
                     try {
                         if (typeof window.__cmp === 'function') {
-                            window.__cmp('rejectAll');
+                            window.__cmp(accept ? 'acceptAll' : 'rejectAll');
                         }
                     } catch (e) {}
-                    const labels = ['Rifiuta tutto', 'Reject all'];
+                    const labels = accept
+                        ? ['Accetta tutto', 'Accept all', 'Accetta e continua']
+                        : ['Rifiuta tutto', 'Reject all'];
                     const roots = [];
                     document.querySelectorAll('*').forEach(el => {
                         if (el.shadowRoot) roots.push(el.shadowRoot);
@@ -593,7 +598,8 @@ class TravianBrowser:
                             b.click(); return;
                         }
                     }
-                }"""
+                }""",
+                accept,
             )
         except Exception:  # noqa: BLE001 - best effort
             logger.debug("Dismiss banner cookie non riuscito", exc_info=True)

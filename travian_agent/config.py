@@ -349,6 +349,11 @@ class Settings:
     # col tempo ridotto del 25%. Fail-safe: se il video non parte si
     # ripiega sempre sul pulsante 'Amplia' ordinario.
     video_build_speedup: bool = True
+    # True = al login accetta i cookie di terze parti del CMP invece di
+    # rifiutarli: NECESSARIO per i video ad (+15% bonus e speedup 25%)
+    # che altrimenti mostrano il notice 'ad blocker/cookie rifiutati'.
+    # Default False: comportamento privacy-safe invariato.
+    accept_third_party_cookies: bool = False
     # Grain Safety Net: margine netto grano minimo globale (unita'/ora);
     # sotto soglia gli upgrade non-grano sono bloccati.
     min_net_crop_threshold: float = 10.0
@@ -494,6 +499,9 @@ def _parse_account_item(item: dict) -> Settings:
                             auto_video_bonus=bool(item.get("auto_video_bonus", True)),
                             video_build_speedup=bool(
                                 item.get("video_build_speedup", True)
+                            ),
+                            accept_third_party_cookies=bool(
+                                item.get("accept_third_party_cookies", False)
                             ),
                             min_net_crop_threshold=float(item.get("min_net_crop_threshold", 10.0)),
                             strategy_profile=str(item.get("strategy_profile", "balanced")),
@@ -737,6 +745,7 @@ def save_accounts(accounts: list[Settings], allow_empty: bool = False) -> None:
             "builder_enabled": acc.builder_enabled,
             "auto_video_bonus": acc.auto_video_bonus,
             "video_build_speedup": acc.video_build_speedup,
+            "accept_third_party_cookies": acc.accept_third_party_cookies,
             "min_net_crop_threshold": acc.min_net_crop_threshold,
             "strategy_profile": acc.strategy_profile,
             "tribe": acc.tribe,

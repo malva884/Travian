@@ -397,6 +397,7 @@ _ACCOUNT_FIELDS = {
     "action_delay_min", "action_delay_max", "max_build_queue",
     "max_resource_queue", "max_interior_queue", "allow_parallel_build",
     "auto_video_bonus", "min_net_crop_threshold", "builder_enabled",
+    "accept_third_party_cookies",
     "night_sleep_enabled", "night_sleep_start_hour",
     "night_sleep_hours_min", "night_sleep_hours_max",
 }
@@ -425,6 +426,9 @@ def _account_config(acc) -> dict:
         "max_interior_queue": getattr(acc, "max_interior_queue", None),
         "allow_parallel_build": getattr(acc, "allow_parallel_build", None),
         "auto_video_bonus": getattr(acc, "auto_video_bonus", None),
+        "accept_third_party_cookies": getattr(
+            acc, "accept_third_party_cookies", False
+        ),
         "stealth_pauses": getattr(acc, "stealth_pauses", None),
         "module_pause_minutes": getattr(acc, "module_pause_minutes", None),
         "module_pause_max_minutes": getattr(

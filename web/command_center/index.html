@@ -388,6 +388,13 @@
             </div>
             <div class="sub-card rounded-xl p-3 flex items-center justify-between">
               <div>
+                <div class="text-xs font-bold text-white">Cookie Adv (Video Bonus)</div>
+                <div id="mx-cookies-status" class="text-[10px] text-slate-500">serve per bonus +15%</div>
+              </div>
+              <input id="mx-cookies" type="checkbox" onchange="matrixToggle(this, 'account', 'accept_third_party_cookies')" class="w-4 h-4 accent-purple-400">
+            </div>
+            <div class="sub-card rounded-xl p-3 flex items-center justify-between">
+              <div>
                 <div class="text-xs font-bold text-white">Rule Anti-Raid</div>
                 <div id="mx-antiraid-status" class="text-[10px] text-slate-500">—</div>
               </div>
@@ -549,9 +556,13 @@
               <h2 id="cc-radar-title" class="text-xs font-mono uppercase tracking-wider text-cyan-400 font-bold">Radar Logistico &amp; Avvie</h2>
               <p class="text-[11px] text-slate-400 font-mono">Villaggi, oasi &amp; vettori raid</p>
             </div>
-            <span id="cc-radar-alert" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse">0 RAID</span>
+            <div class="flex items-center gap-1.5">
+              <select id="cc-radar-center" class="bg-slate-950 border border-cyan-500/40 rounded px-1.5 py-0.5 text-[10px] font-mono text-cyan-300 max-w-[130px] cursor-pointer"></select>
+              <button id="cc-radar-expand" title="Espandi radar" class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 cursor-pointer">⛶</button>
+              <span id="cc-radar-alert" class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-red-500/20 text-red-400 border border-red-500/40 animate-pulse">0 RAID</span>
+            </div>
           </div>
-          <svg viewBox="0 0 280 280" class="w-full max-w-[270px] h-auto rounded-full bg-slate-950 border border-cyan-500/35 shadow-[inset_0_0_24px_rgba(82,136,193,0.12)]">
+          <svg viewBox="0 0 280 280" class="w-full max-w-[500px] h-auto  bg-slate-950 border border-cyan-500/35 shadow-[inset_0_0_24px_rgba(82,136,193,0.12)]">
             <circle cx="140" cy="140" r="50" fill="none" stroke="rgba(43,56,71,0.55)" stroke-dasharray="3 3" />
             <circle cx="140" cy="140" r="100" fill="none" stroke="rgba(82,136,193,0.28)" stroke-dasharray="4 3" />
             <circle cx="140" cy="140" r="126" fill="none" stroke="rgba(82,136,193,0.24)" />
@@ -561,8 +572,8 @@
             <text x="143" y="274" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">S (-Y)</text>
             <text x="248" y="136" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">E (+X)</text>
             <text x="16" y="136" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">O (-X)</text>
-            <text x="143" y="96" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">4c</text>
-            <text x="143" y="46" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">8c</text>
+            <text id="cc-radar-ring-inner" x="143" y="96" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">4c</text>
+            <text id="cc-radar-ring-outer" x="143" y="46" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">8c</text>
             <g id="cc-radar-dynamic"></g>
             <circle cx="140" cy="140" r="9" fill="rgba(82,136,193,0.2)" stroke="#5288c1" stroke-width="1.5" />
             <circle cx="140" cy="140" r="3.5" fill="#7aabdd" />
@@ -571,6 +582,42 @@
           <div id="cc-radar-legend" class="w-full flex flex-wrap gap-1 mt-2 justify-center"></div>
         </div>
         <div id="cc-radar-tooltip"></div>
+
+        <!-- RADAR ESTESO: vista full-screen leggibile -->
+        <div id="cc-radar-modal" class="fixed inset-0 z-[70] hidden items-center justify-center bg-slate-950/85 backdrop-blur-sm p-4">
+          <div class="panel-card rounded-2xl p-5 flex flex-col items-center max-w-[96vw] max-h-[96vh] overflow-auto">
+            <div class="w-full flex items-center justify-between mb-3 gap-4">
+              <div>
+                <h2 id="cc-radar-big-title" class="text-sm font-mono uppercase tracking-wider text-cyan-400 font-bold">Radar Settore</h2>
+                <p class="text-[11px] text-slate-400 font-mono">Vista estesa — villaggi, oasi &amp; vettori movimento</p>
+              </div>
+              <button id="cc-radar-close" class="px-3 py-1 rounded-lg text-xs font-mono font-bold bg-slate-800 text-slate-300 border border-slate-600 hover:bg-red-500/20 hover:text-red-300 cursor-pointer">✕ CHIUDI</button>
+            </div>
+            <div class="flex flex-col lg:flex-row items-center lg:items-start gap-4">
+              <svg viewBox="0 0 280 280" class="rounded-full bg-slate-950 border border-cyan-500/40 shadow-[inset_0_0_30px_rgba(82,136,193,0.15)]" style="width:min(74vh,92vw);height:auto">
+                <circle cx="140" cy="140" r="50" fill="none" stroke="rgba(43,56,71,0.55)" stroke-dasharray="3 3" />
+                <circle cx="140" cy="140" r="100" fill="none" stroke="rgba(82,136,193,0.28)" stroke-dasharray="4 3" />
+                <circle cx="140" cy="140" r="126" fill="none" stroke="rgba(82,136,193,0.24)" />
+                <line x1="140" y1="12" x2="140" y2="268" stroke="rgba(43,56,71,0.45)" />
+                <line x1="12" y1="140" x2="268" y2="140" stroke="rgba(43,56,71,0.45)" />
+                <text x="143" y="20" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">N (+Y)</text>
+                <text x="143" y="274" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">S (-Y)</text>
+                <text x="248" y="136" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">E (+X)</text>
+                <text x="16" y="136" fill="#7f91a4" font-size="7.5" font-family="JetBrains Mono">O (-X)</text>
+                <text id="cc-radar-big-ring-inner" x="143" y="96" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">4c</text>
+                <text id="cc-radar-big-ring-outer" x="143" y="46" fill="#7aabdd" font-size="7" font-family="JetBrains Mono">8c</text>
+                <g id="cc-radar-big-dynamic"></g>
+                <circle cx="140" cy="140" r="9" fill="rgba(82,136,193,0.2)" stroke="#5288c1" stroke-width="1.5" />
+                <circle cx="140" cy="140" r="3.5" fill="#7aabdd" />
+                <text id="cc-radar-big-center-label" x="140" y="156" text-anchor="middle" fill="#ffffff" font-size="8.5" font-family="JetBrains Mono" font-weight="bold"></text>
+              </svg>
+              <div class="w-full lg:w-60 shrink-0 flex flex-col gap-2">
+                <div id="cc-radar-big-legend" class="flex flex-wrap gap-1"></div>
+                <div id="cc-radar-big-moves" class="space-y-1 text-[11px] font-mono max-h-[62vh] overflow-y-auto"></div>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div class="xl:col-span-8 space-y-3">
           <div id="cc-village-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -2888,6 +2935,8 @@
         _matrixStatus(id, !!on, suffix);
       };
       mx('mx-builder', c.builder_enabled !== false);
+      mx('mx-cookies', c.accept_third_party_cookies === true,
+        ' · video ad sbloccati');
       mx('mx-antiraid', d.enabled);
       mx('mx-freeze', !c.expansion || c.expansion.spending_freeze !== false,
         ' · Whitelist 7 GID');
@@ -4027,27 +4076,102 @@
         return el;
       };
       const villages = (appState.villages || []).filter(v => v.x !== null && v.x !== undefined);
-      const founder = villages.find(v => /founder|cropper/i.test(String(v.role || ''))) || villages[0];
       const centerLbl = document.getElementById('cc-radar-center-label');
       const movesBox = document.getElementById('cc-radar-moves');
-      if (!founder) {
+      const centerSel = document.getElementById('cc-radar-center');
+      const modal = document.getElementById('cc-radar-modal');
+      const bigG = document.getElementById('cc-radar-big-dynamic');
+      // Wiring apertura/chiusura vista estesa (una tantum).
+      if (modal && !appState._radarWired) {
+        appState._radarWired = true;
+        const closeModal = () => {
+          modal.classList.add('hidden');
+          modal.classList.remove('flex');
+        };
+        const expandBtn = document.getElementById('cc-radar-expand');
+        if (expandBtn) {
+          expandBtn.onclick = () => {
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            renderRadarCC();
+          };
+        }
+        const closeBtn = document.getElementById('cc-radar-close');
+        if (closeBtn) closeBtn.onclick = closeModal;
+        modal.addEventListener('click', e => {
+          if (e.target === modal) closeModal();
+        });
+        document.addEventListener('keydown', e => {
+          if (e.key === 'Escape') closeModal();
+        });
+      }
+      if (!villages.length) {
         if (centerLbl) centerLbl.textContent = '';
         if (movesBox) movesBox.innerHTML = '';
+        if (centerSel) centerSel.innerHTML = '<option value="all">Tutti</option>';
         return;
       }
 
-      document.getElementById('cc-radar-title').textContent =
-        `Radar Settore (${founder.x}|${founder.y})`;
-      if (centerLbl) centerLbl.textContent = String(founder.name || '');
+      // Selettore "Centra su": 'all' = autofit sull'intero impero,
+      // altrimenti vista ravvicinata sul villaggio scelto.
+      if (centerSel) {
+        const prev = appState.radarCenterMode || 'all';
+        centerSel.innerHTML = '<option value="all">Tutti i villaggi</option>' +
+          villages.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${v.x}|${v.y})</option>`).join('');
+        centerSel.value = villages.some(v => v.name === prev) ? prev : 'all';
+        centerSel.onchange = () => {
+          appState.radarCenterMode = centerSel.value;
+          renderRadarCC();
+        };
+      }
+      const mode = (appState.radarCenterMode || 'all');
+      const focusVillage = mode !== 'all'
+        ? (villages.find(v => v.name === mode) || null)
+        : null;
 
-      const scale = 100 / 8; // 8 caselle = 100px, 4 caselle = 50px
+      // Centro e scala: vista singola = villaggio al centro a 12.5px/cell;
+      // vista "tutti" = centroide dell'impero con scala che contiene ogni
+      // villaggio entro il raggio utile (~112px).
+      let cx, cy, scale;
+      if (focusVillage) {
+        cx = focusVillage.x;
+        cy = focusVillage.y;
+        scale = 100 / 8;
+      } else {
+        cx = villages.reduce((s, v) => s + v.x, 0) / villages.length;
+        cy = villages.reduce((s, v) => s + v.y, 0) / villages.length;
+        const maxSpan = Math.max(
+          4, ...villages.map(v => Math.hypot(v.x - cx, v.y - cy))
+        );
+        scale = Math.min(100 / 8, 112 / maxSpan);
+      }
       const P = p => {
-        const px = 140 + (p.x - founder.x) * scale;
-        const py = 140 - (p.y - founder.y) * scale;
+        const px = 140 + (p.x - cx) * scale;
+        const py = 140 - (p.y - cy) * scale;
         const dx = px - 140, dy = py - 140, d = Math.hypot(dx, dy);
         if (d > 126) { const k = 126 / d; return [140 + dx * k, 140 + dy * k]; }
         return [px, py];
       };
+
+      const titleTxt = `Radar Settore (${Math.round(cx)}|${Math.round(cy)})`;
+      document.getElementById('cc-radar-title').textContent = titleTxt;
+      const bigTitle = document.getElementById('cc-radar-big-title');
+      if (bigTitle) bigTitle.textContent = titleTxt;
+      const centerTxt = focusVillage
+        ? String(focusVillage.name || '')
+        : `${Math.round(cx)}|${Math.round(cy)}`;
+      if (centerLbl) centerLbl.textContent = centerTxt;
+      const bigCenterLbl = document.getElementById('cc-radar-big-center-label');
+      if (bigCenterLbl) bigCenterLbl.textContent = centerTxt;
+      // Etichette anelli in caselle reali alla scala corrente.
+      ['cc-radar-ring-inner', 'cc-radar-big-ring-inner'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = `${Math.round(50 / scale)}c`;
+      });
+      ['cc-radar-ring-outer', 'cc-radar-big-ring-outer'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = `${Math.round(100 / scale)}c`;
+      });
 
       const targets = ((appState.liveData || {}).account || {}).expansion_targets || [];
       targets.slice(0, 3).forEach(t => {
@@ -4066,7 +4190,11 @@
 
       const inc = [];
       villages.forEach(v => {
-        if (v === founder) return;
+        if (v === focusVillage) {
+          // Il villaggio-fuoco resta marcato dal mirino centrale.
+          (v.incoming_attacks || []).forEach(a => inc.push({ a, v }));
+          return;
+        }
         const [vx, vy] = P(v);
         mk('rect', { x: vx - 4.5, y: vy - 4.5, width: 9, height: 9, rx: 2, fill: '#4fce5d' });
         const lbl = mk('text', {
@@ -4076,13 +4204,13 @@
         lbl.textContent = `${String(v.name || '')} (${v.x}|${v.y})`;
         (v.incoming_attacks || []).forEach(a => inc.push({ a, v }));
       });
-      (founder.incoming_attacks || []).forEach(a => inc.push({ a, v: founder }));
 
-      inc.slice(0, 3).forEach(({ a }) => {
+      inc.slice(0, 3).forEach(({ a, v }) => {
         const m = /\((-?\d+)\s*\|\s*(-?\d+)\)/.exec(a.label || a.who || '');
         if (!m) return;
         const [ox, oy] = P({ x: +m[1], y: +m[2] });
-        mk('line', { x1: ox, y1: oy, x2: 140, y2: 140, stroke: '#f26d6d', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' });
+        const [tx, ty] = P(v);
+        mk('line', { x1: ox, y1: oy, x2: tx, y2: ty, stroke: '#f26d6d', 'stroke-width': 1.5, 'stroke-dasharray': '2 2' });
         mk('circle', { cx: ox, cy: oy, r: 4.5, fill: '#f26d6d' });
       });
 
@@ -4124,6 +4252,19 @@
           };
           legendEl.appendChild(pill);
         });
+        // Copia legenda nella vista estesa (rebind dei click filtro).
+        const bigLegend = document.getElementById('cc-radar-big-legend');
+        if (bigLegend) {
+          bigLegend.innerHTML = legendEl.innerHTML;
+          const catKeys = Object.keys(RADAR_CATS);
+          Array.from(bigLegend.children).forEach((p, i) => {
+            p.onclick = () => {
+              const cat = catKeys[i];
+              appState.radarFilter[cat] = appState.radarFilter[cat] === false;
+              renderRadarCC();
+            };
+          });
+        }
       }
 
       const tip = document.getElementById('cc-radar-tooltip');
@@ -4162,7 +4303,7 @@
           const ang = ((idx * 52) % 360) * Math.PI / 180;
           x1 = 140 + Math.cos(ang) * 122;
           y1 = 140 + Math.sin(ang) * 122;
-          [x2, y2] = P(m.village || founder);
+          [x2, y2] = P(m.village || focusVillage || villages[0]);
         }
         const started = m.started_at || 0;
         const total = Math.max(1, (m.arrives_at || 0) - started);
@@ -4197,16 +4338,32 @@
         ic.textContent = meta.icon;
         grp.appendChild(ic);
 
+        grp.setAttribute('data-midx', idx);
         grp.addEventListener('mousemove', ev => showTip(ev, m));
         grp.addEventListener('mouseleave', hideTip);
         g.appendChild(grp);
       });
 
-      if (movesBox) {
-        if (!visibleMoves.length) {
-          movesBox.innerHTML = '<div class="text-slate-500 text-center py-1">Nessun movimento attivo</div>';
+      // Vista estesa: clona la scena nel radar grande e riattacca i
+      // tooltip sui vettori (identificati via data-midx).
+      if (bigG) {
+        if (modal && !modal.classList.contains('hidden')) {
+          bigG.innerHTML = g.innerHTML;
+          bigG.querySelectorAll('[data-midx]').forEach(el => {
+            const mv = visibleMoves[+el.getAttribute('data-midx')];
+            if (!mv) return;
+            el.addEventListener('mousemove', ev => showTip(ev, mv));
+            el.addEventListener('mouseleave', hideTip);
+          });
         } else {
-          movesBox.innerHTML = visibleMoves.slice(0, 6).map(m => {
+          bigG.innerHTML = '';
+        }
+      }
+
+      const bigMovesBox = document.getElementById('cc-radar-big-moves');
+      const movesHtml = !visibleMoves.length
+        ? '<div class="text-slate-500 text-center py-1">Nessun movimento attivo</div>'
+        : visibleMoves.slice(0, 6).map(m => {
             const meta = RADAR_CATS[m.category] || { color: '#7f91a4', icon: '●', label: m.category };
             const left = Math.max(0, Math.round((m.arrives_at || 0) - nowSec));
             const mm = String(Math.floor(left / 60)).padStart(2, '0');
@@ -4217,8 +4374,8 @@
               `<span class="text-slate-200 tabular-nums shrink-0">${mm}:${ss}</span>` +
               `</div>`;
           }).join('');
-        }
-      }
+      if (movesBox) movesBox.innerHTML = movesHtml;
+      if (bigMovesBox) bigMovesBox.innerHTML = movesHtml;
     }
 
     function dispatchNeuralCommand(cmd) {
