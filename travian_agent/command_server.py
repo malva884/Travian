@@ -2507,6 +2507,22 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             pass
 
+    def _send_download(self, filename: str, body: bytes, ctype: str) -> None:
+        """File scaricabile dal browser (Content-Disposition: attachment)."""
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header(
+                "Content-Disposition", f'attachment; filename="{filename}"'
+            )
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+
     # ------------------------------------------------------------------
     # Verbi HTTP
     # ------------------------------------------------------------------
@@ -2590,6 +2606,36 @@ class _CommandCenterHandler(BaseHTTPRequestHandler):
             else:
                 payload["server_version"] = get_agent_version()
                 self._send_json(payload)
+            return
+        if route == "/api/export-logs":
+            qs = parse_qs(parsed.query)
+            account = (qs.get("account") or [""])[0] or _default_account_id()
+            try:
+                lines = max(1, min(50000, int((qs.get("lines") or ["4000"])[0])))
+            except ValueError:
+                lines = 4000
+            path = STATE_DIR / f"agent_{account}.log"
+            if not account or not path.exists():
+                self._send_json(
+                    {"error": f"log non trovato per account '{account}'"},
+                    status=404,
+                )
+                return
+            try:
+                size = path.stat().st_size
+                with path.open("rb") as fh:
+                    fh.seek(max(0, size - 2 * 1024 * 1024))
+                    tail = fh.read().decode("utf-8", errors="replace")
+            except OSError as exc:
+                self._send_json({"error": f"lettura log: {exc}"}, status=500)
+                return
+            rows = tail.splitlines()
+            text = "\n".join(rows[-lines:]) + "\n"
+            self._send_download(
+                f"agent_{account}_export.log",
+                text.encode("utf-8"),
+                "text/plain; charset=utf-8",
+            )
             return
         if route in ("", "/", "/command-center"):
             self._send_file(WEB_DIR / "index.html")

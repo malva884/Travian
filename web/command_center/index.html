@@ -218,6 +218,9 @@
           <button onclick="killWorkerPid('all')" class="px-2 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/35 font-semibold transition">
             ■ Ferma tutto
           </button>
+          <button onclick="exportAgentLog()" title="Scarica il log dell'agente (ultime 4000 righe) dell'account attivo" class="col-span-2 px-2 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 border border-violet-500/35 font-semibold transition">
+            ⬇ Export Log
+          </button>
         </div>
         <div class="flex items-center justify-between gap-2 pt-2 mt-1 border-t border-slate-700/40">
           <span class="inline-flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
@@ -5141,6 +5144,35 @@
         notify('Bot Telegram: server irraggiungibile', 'red');
       }
       setTimeout(refreshTelegramBot, 800);
+    }
+
+    // Export log agente: scarica il file con le ultime righe del log
+    // dell'account attivo (GET /api/export-logs -> Content-Disposition).
+    async function exportAgentLog() {
+      const account = appState.activeAccount || '';
+      try {
+        const res = await fetch(
+          `${window.TravianOpsAPI.baseUrl}/api/export-logs?account=` +
+          encodeURIComponent(account) + '&lines=4000'
+        );
+        if (!res.ok) {
+          const err = await res.json().catch(() => null);
+          notify(`Export log: ${(err && err.error) || 'richiesta fallita'}`, 'amber');
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `agent_${account || 'all'}_export.log`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        notify(`Log esportato: agent_${account}_export.log`, 'emerald');
+      } catch (_) {
+        notify('Export log: server irraggiungibile', 'red');
+      }
     }
 
     async function toggleGlobalPause() {
