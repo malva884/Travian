@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
 from pathlib import Path
 from typing import Literal
@@ -2729,7 +2730,39 @@ async def monitor_all_villages(
                 )
                 state.incoming_moves = inc
                 state.outgoing_moves = outg
-                hostile = [a for a in inc if a.is_threat]
+                # Le spedizioni/rientri tra villaggi propri non sono
+                # minacce: il box '#movements' non sempre distingue la
+                # direzione (default 'in') e i mercanti feeder propri
+                # comparivano come attacchi 'unknown'.
+                _own_coords = {
+                    (v.x, v.y)
+                    for v in villages
+                    if v.x is not None and v.y is not None
+                }
+                _own_names = {
+                    str(v.name or "").strip().lower()
+                    for v in villages
+                    if str(v.name or "").strip()
+                }
+
+                def _own_counterpart(a: IncomingAttack) -> bool:
+                    if (
+                        a.counterpart_x is not None
+                        and a.counterpart_y is not None
+                        and (a.counterpart_x, a.counterpart_y)
+                        in _own_coords
+                    ):
+                        return True
+                    nm = re.sub(
+                        r"\s*\([^)]*\)\s*$", "",
+                        (a.attacker or "").strip().lower(),
+                    )
+                    return bool(nm and nm in _own_names)
+
+                hostile = [
+                    a for a in inc
+                    if a.is_threat and not _own_counterpart(a)
+                ]
                 if hostile:
                     state.incoming_attacks = max(
                         state.incoming_attacks, len(hostile)
