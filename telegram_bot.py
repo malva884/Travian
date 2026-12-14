@@ -1286,6 +1286,239 @@ def _troops_view(acc: str, i: int) -> tuple[str, list]:
     return "\n".join(lines), kb
 
 
+# ---------------------------------------------------------------------------
+# Selezione truppe a bottoni (niente nomi da digitare)
+# ---------------------------------------------------------------------------
+# Nomi ufficiali delle unita' per tribu' — copia standalone di
+# models.STATIC_TROOP_LABELS (il bot non importa il progetto per design).
+_UNIT_LABELS: dict[str, str] = {
+    # Romani (t1-t10)
+    "t1": "Legionario", "t2": "Pretoriano", "t3": "Imperiano",
+    "t4": "Equites Legatus", "t5": "Equites Imperatoris",
+    "t6": "Equites Caesaris", "t7": "Ariete", "t8": "Catapulta da fuoco",
+    "t9": "Senatore", "t10": "Colono",
+    # Teutoni (t11-t20)
+    "t11": "Mazziere", "t12": "Lanciere", "t13": "Guerriero con l'ascia",
+    "t14": "Spia", "t15": "Paladino", "t16": "Cavaliere Teutonico",
+    "t17": "Ariete", "t18": "Catapulta", "t19": "Capotribù", "t20": "Colono",
+    # Galli (t21-t30)
+    "t21": "Falange", "t22": "Spadaccino", "t23": "Tracciatore",
+    "t24": "Fulmine di Teutates", "t25": "Cavaliere Druido", "t26": "Eduano",
+    "t27": "Ariete", "t28": "Trabucco", "t29": "Comandante", "t30": "Colono",
+}
+
+_TRIBE_RANGES: dict[str, range] = {
+    "romans": range(1, 11), "romani": range(1, 11),
+    "teutons": range(11, 21), "teutoni": range(11, 21),
+    "gauls": range(21, 31), "galli": range(21, 31),
+}
+
+# chat_id -> set di codici 'tN' selezionati nella tastiera 'Imposta tipi'
+_TYPESEL: dict[int, set] = {}
+
+
+def _account_tribe(acc: str) -> str:
+    """Tribu' dell'account ('romans'|'teutons'|'gauls') da /api/config."""
+    data, code = _api_get("/api/config", {"account": acc})
+    if code == 200 and isinstance(data, dict):
+        return str(data.get("tribe") or "").strip().lower()
+    return ""
+
+
+def _tribe_units(tribe: str) -> list[tuple[str, str]]:
+    """[(code, label)] delle unita' della tribu'; tutte e 30 se ignota."""
+    rng = _TRIBE_RANGES.get(str(tribe or "").strip().lower())
+    nums = list(rng) if rng else list(range(1, 31))
+    return [(f"t{n}", _UNIT_LABELS[f"t{n}"]) for n in nums]
+
+
+def _unit_code_of(name: str) -> str:
+    """Risolve una voce config ('t3', 'u3', 'imperiano', 'Imperiani') nel
+    codice 'tN'; '' se non risolvibile in un'unita' nota."""
+    s = str(name or "").strip().lower()
+    if not s:
+        return ""
+    m = re.match(r"^[ut](\d{1,2})$", s)
+    if m:
+        code = f"t{int(m.group(1))}"
+        if code in _UNIT_LABELS:
+            return code
+    for code, label in _UNIT_LABELS.items():
+        low = label.lower()
+        if (
+            s == low
+            or s == low + "i"
+            or (len(low) > 1 and s == low[:-1] + "i")
+            or (len(low) > 1 and s == low[:-1] + "e")
+        ):
+            return code
+    return ""
+
+
+def _typesel_init(acc: str, i: int) -> set:
+    """Selezione iniziale della tastiera tipi: codici delle unita' gia'
+    in whitelist (priority_units/allowed_units)."""
+    vs = _villages(acc)
+    cfg = _village_cfg(acc, vs[i]) or {} if i < len(vs) else {}
+    raw = cfg.get("priority_units") or cfg.get("allowed_units") or []
+    return {
+        c for c in (_unit_code_of(x) for x in raw)
+        if c in _UNIT_LABELS
+    }
+
+
+def _typesel_kb(acc: str, i: int, sel: set) -> tuple[str, list]:
+    """Tastiera multi-toggle delle unita' addestrabili."""
+    vs = _villages(acc)
+    name = str(vs[i].get("name") or "?") if i < len(vs) else "?"
+    rows: list = []
+    row: list = []
+    for code, label in _tribe_units(_account_tribe(acc)):
+        mark = "✅" if code in sel else "▫️"
+        row.append(_btn(f"{mark} {label}", f"ttg:{acc}:{i}:{code}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append(
+        [
+            _btn("✔️ Conferma", f"ttc:{acc}:{i}"),
+            _btn("🌐 Tutte (auto)", f"tta:{acc}:{i}"),
+        ]
+    )
+    rows.append(
+        [
+            _btn("✏️ Testo libero", f"ttft:{acc}:{i}"),
+            _btn("« Annulla", f"tr:{acc}:{i}"),
+        ]
+    )
+    cur = len(sel)
+    text = (
+        f"📋 Tipi addestrabili — {name} ({acc})\n"
+        "Tocca le unità per selezionarle, poi Conferma.\n"
+        f"Selezionate: {cur if cur else 'tutte (auto)'}"
+    )
+    return text, rows
+
+
+def _typesel_apply(acc: str, i: int, sel: set) -> str:
+    """Scrive priority_units/allowed_units dalla selezione corrente.
+
+    Le voci config custom non risolvibili in un codice unita' (alias
+    generici tipo 'cavalleria') vengono conservate."""
+    vs = _villages(acc)
+    if i >= len(vs):
+        return "Villaggio non trovato (snapshot cambiato?)."
+    name = str(vs[i].get("name") or "")
+    cfg = _village_cfg(acc, vs[i]) or {}
+    raw = [
+        str(x)
+        for x in (cfg.get("priority_units") or cfg.get("allowed_units") or [])
+    ]
+    keep = [x for x in raw if not _unit_code_of(x)]
+    labels = [
+        label
+        for code, label in _tribe_units(_account_tribe(acc))
+        if code in sel
+    ]
+    picked = keep + labels
+    return _cfg_patch(
+        acc,
+        name,
+        {"priority_units": picked, "allowed_units": list(picked)},
+    )
+
+
+def _target_unit_kb(acc: str, i: int) -> tuple[str, list]:
+    """Picker dell'unita' per il target: mostra il target attuale tra ()."""
+    vs = _villages(acc)
+    name = str(vs[i].get("name") or "?") if i < len(vs) else "?"
+    cfg = _village_cfg(acc, vs[i]) or {} if i < len(vs) else {}
+    cur: dict[str, int] = {}
+    for k, v in (cfg.get("troop_targets") or {}).items():
+        c = _unit_code_of(k)
+        if c:
+            try:
+                cur[c] = int(v)
+            except (TypeError, ValueError):
+                pass
+    rows: list = []
+    row: list = []
+    for code, label in _tribe_units(_account_tribe(acc)):
+        tag = f" ({cur[code]})" if code in cur else ""
+        row.append(_btn(f"{label}{tag}", f"ttu:{acc}:{i}:{code}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append(
+        [
+            _btn("✏️ Testo libero", f"ttfs:{acc}:{i}"),
+            _btn("« Indietro", f"tr:{acc}:{i}"),
+        ]
+    )
+    return (
+        f"🎯 Target truppe — {name} ({acc})\n"
+        "Quale unità vuoi impostare?",
+        rows,
+    )
+
+
+def _target_qty_kb(acc: str, i: int, code: str) -> tuple[str, list]:
+    """Preset di quantita' per l'unita' scelta."""
+    vs = _villages(acc)
+    name = str(vs[i].get("name") or "?") if i < len(vs) else "?"
+    label = _UNIT_LABELS.get(code, code)
+    cur = ""
+    cfg = _village_cfg(acc, vs[i]) or {} if i < len(vs) else {}
+    for k, v in (cfg.get("troop_targets") or {}).items():
+        if _unit_code_of(k) == code:
+            cur = f" (attuale: {v})"
+            break
+    rows = [
+        [
+            _btn("10", f"ttq:{acc}:{i}:{code}:10"),
+            _btn("30", f"ttq:{acc}:{i}:{code}:30"),
+            _btn("50", f"ttq:{acc}:{i}:{code}:50"),
+        ],
+        [
+            _btn("100", f"ttq:{acc}:{i}:{code}:100"),
+            _btn("200", f"ttq:{acc}:{i}:{code}:200"),
+            _btn("500", f"ttq:{acc}:{i}:{code}:500"),
+        ],
+        [
+            _btn("✏️ Altro valore", f"ttx:{acc}:{i}:{code}"),
+            _btn("🗑 Rimuovi", f"ttrm:{acc}:{i}:{code}"),
+        ],
+        [_btn("« Unità", f"trs:{acc}:{i}")],
+    ]
+    return (
+        f"🎯 {label}{cur} — {name}\nScegli la quantità target:",
+        rows,
+    )
+
+
+def _target_apply(acc: str, i: int, code: str, qty: int | None) -> str:
+    """Imposta/rimuove il target di una singola unita' fondendo il dict
+    troop_targets esistente (le altre unita' restano invariate)."""
+    vs = _villages(acc)
+    if i >= len(vs):
+        return "Villaggio non trovato (snapshot cambiato?)."
+    name = str(vs[i].get("name") or "")
+    cfg = _village_cfg(acc, vs[i]) or {}
+    merged = {
+        k: v
+        for k, v in (cfg.get("troop_targets") or {}).items()
+        if _unit_code_of(k) != code
+    }
+    label = _UNIT_LABELS.get(code, code)
+    if qty is not None and qty > 0:
+        merged[label] = int(qty)
+    return _cfg_patch(acc, name, {"troop_targets": merged})
+
+
 def _dest_view(dest: str, acc: str) -> tuple[str, list]:
     """(testo, keyboard) della schermata `dest` per l'account `acc`."""
     if dest == "st":
@@ -1473,41 +1706,105 @@ def _handle_callback(token: str, allowed: set[int], cq: dict) -> None:
                 [[_btn("« Annulla", f"sup:{acc}:{i}")]],
             )
         elif parts[0] == "tr" and len(parts) == 3:
+            _TYPESEL.pop(chat_id, None)
             text, kb = _troops_view(parts[1], int(parts[2]))
             show(text, kb)
-        elif parts[0] in ("trs", "trt") and len(parts) == 3:
-            acc, i = parts[1], int(parts[2])
-            _PENDING[chat_id] = (
-                "troopset" if parts[0] == "trs" else "trooptpes",
-                f"{acc}:{i}",
+        # --- Target truppe: picker unita' -> preset quantita' ---
+        elif parts[0] == "trs" and len(parts) == 3:
+            _TYPESEL.pop(chat_id, None)
+            text, kb = _target_unit_kb(parts[1], int(parts[2]))
+            show(text, kb)
+        elif parts[0] == "ttu" and len(parts) == 4:
+            text, kb = _target_qty_kb(parts[1], int(parts[2]), parts[3])
+            show(text, kb)
+        elif parts[0] == "ttq" and len(parts) == 5:
+            acc, i, code = parts[1], int(parts[2]), parts[3]
+            qty = int(parts[4]) if parts[4].isdigit() else 0
+            reply = _target_apply(acc, i, code, qty)
+            text, kb = _troops_view(acc, i)
+            show(f"{reply}\n\n{text}", kb, toast=reply[:150])
+        elif parts[0] == "ttrm" and len(parts) == 4:
+            acc, i, code = parts[1], int(parts[2]), parts[3]
+            reply = _target_apply(acc, i, code, None)
+            text, kb = _troops_view(acc, i)
+            show(f"{reply}\n\n{text}", kb, toast=reply[:150])
+        elif parts[0] == "ttx" and len(parts) == 4:
+            acc, i, code = parts[1], int(parts[2]), parts[3]
+            _PENDING[chat_id] = ("troopqty", f"{acc}:{i}:{code}")
+            label = _UNIT_LABELS.get(code, code)
+            show(
+                f"✏️ Scrivi la quantità target per {label} "
+                "(numero intero, 0 = rimuovi):",
+                [[_btn("« Annulla", f"ttu:{acc}:{i}:{code}")]],
             )
+        elif parts[0] == "ttfs" and len(parts) == 3:
+            acc, i = parts[1], int(parts[2])
+            _PENDING[chat_id] = ("troopset", f"{acc}:{i}")
             vs = _villages(acc)
             name = vs[i].get("name") if i < len(vs) else "il villaggio"
-            cfg = (
-                _village_cfg(acc, vs[i]) or {} if i < len(vs) else {}
-            )
-            if parts[0] == "trs":
-                tt = cfg.get("troop_targets") or {}
-                cur = (
-                    ", ".join(f"{k}={v}" for k, v in tt.items())
-                    or "—"
-                )
-                what = (
-                    "i target per unità "
-                    "(es. imperiano=50,paladino=30 — 'none' per azzerare)"
-                )
-            else:
-                units = (
-                    cfg.get("priority_units")
-                    or cfg.get("allowed_units") or []
-                )
-                cur = ", ".join(units) or "tutti (auto)"
-                what = (
-                    "i tipi addestrabili separati da virgola "
-                    "(es. imperiano,paladino — 'all' per tutti)"
-                )
+            cfg = _village_cfg(acc, vs[i]) or {} if i < len(vs) else {}
+            tt = cfg.get("troop_targets") or {}
+            cur = ", ".join(f"{k}={v}" for k, v in tt.items()) or "—"
             show(
-                f"⚔️ {name} — attuale: {cur}\nScrivi {what}:",
+                f"⚔️ {name} — attuale: {cur}\n"
+                "Scrivi i target per unità "
+                "(es. imperiano=50,paladino=30 — 'none' per azzerare):",
+                [[_btn("« Annulla", f"tr:{acc}:{i}")]],
+            )
+        # --- Tipi addestrabili: tastiera multi-toggle ---
+        elif parts[0] == "trt" and len(parts) == 3:
+            acc, i = parts[1], int(parts[2])
+            _TYPESEL[chat_id] = _typesel_init(acc, i)
+            text, kb = _typesel_kb(acc, i, _TYPESEL[chat_id])
+            show(text, kb)
+        elif parts[0] == "ttg" and len(parts) == 4:
+            acc, i, code = parts[1], int(parts[2]), parts[3]
+            sel = _TYPESEL.setdefault(
+                chat_id, _typesel_init(acc, i)
+            )
+            if code in sel:
+                sel.discard(code)
+            else:
+                sel.add(code)
+            text, kb = _typesel_kb(acc, i, sel)
+            show(text, kb)
+        elif parts[0] == "ttc" and len(parts) == 3:
+            acc, i = parts[1], int(parts[2])
+            sel = _TYPESEL.pop(chat_id, set())
+            reply = _typesel_apply(acc, i, sel)
+            text, kb = _troops_view(acc, i)
+            show(f"{reply}\n\n{text}", kb, toast=reply[:150])
+        elif parts[0] == "tta" and len(parts) == 3:
+            acc, i = parts[1], int(parts[2])
+            _TYPESEL.pop(chat_id, None)
+            vs = _villages(acc)
+            name = str(vs[i].get("name") or "") if i < len(vs) else ""
+            reply = (
+                _cfg_patch(
+                    acc, name,
+                    {"priority_units": [], "allowed_units": []},
+                )
+                if name
+                else "Villaggio non trovato (snapshot cambiato?)."
+            )
+            text, kb = _troops_view(acc, i)
+            show(f"{reply}\n\n{text}", kb, toast=reply[:150])
+        elif parts[0] == "ttft" and len(parts) == 3:
+            acc, i = parts[1], int(parts[2])
+            _TYPESEL.pop(chat_id, None)
+            _PENDING[chat_id] = ("trooptpes", f"{acc}:{i}")
+            vs = _villages(acc)
+            name = vs[i].get("name") if i < len(vs) else "il villaggio"
+            cfg = _village_cfg(acc, vs[i]) or {} if i < len(vs) else {}
+            units = (
+                cfg.get("priority_units") or cfg.get("allowed_units")
+                or []
+            )
+            cur = ", ".join(units) or "tutti (auto)"
+            show(
+                f"⚔️ {name} — attuale: {cur}\n"
+                "Scrivi i tipi addestrabili separati da virgola "
+                "(es. imperiano,paladino — 'all' per tutti):",
                 [[_btn("« Annulla", f"tr:{acc}:{i}")]],
             )
         elif parts[0] == "trr" and len(parts) == 3:
@@ -1545,6 +1842,23 @@ def _handle_message(token: str, allowed: set[int], message: dict) -> None:
                 _send(token, chat_id, _cmd_ask(text))
             elif kind == "dodge":
                 _send(token, chat_id, _cmd_dodgetarget(f"{text} | {acc}"))
+            elif kind == "troopqty":
+                pre, _, code = acc.rpartition(":")
+                acc2, _, idx = pre.rpartition(":")
+                vs = _villages(acc2)
+                i2 = int(idx) if idx.isdigit() else -1
+                qty = int(text) if text.isdigit() else None
+                reply = (
+                    _target_apply(acc2, i2, code, qty)
+                    if 0 <= i2 < len(vs) and qty is not None
+                    else (
+                        "Quantità non valida — scrivi un numero intero "
+                        "(0 = rimuovi il target)."
+                        if 0 <= i2 < len(vs)
+                        else "Villaggio non trovato (snapshot cambiato?)."
+                    )
+                )
+                _send(token, chat_id, reply)
             elif kind in ("troopset", "trooptpes"):
                 acc2, _, idx = acc.rpartition(":")
                 vs = _villages(acc2)
