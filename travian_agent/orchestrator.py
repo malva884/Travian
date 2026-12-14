@@ -2251,6 +2251,8 @@ def _sync_radar_movements(
         for mv in outg or []:
             mtype = str(_mv_get(mv, "movement_type",
                                 _mv_get(mv, "type") or "unknown"))
+            if mtype == "unknown":
+                continue
             _is_return = mtype == "return"
             cat = _RADAR_CAT_OUT.get(mtype, CAT_OUTGOING_ATTACK)
             arr = float(_mv_get(mv, "arrival_ts", 0.0) or 0.0)

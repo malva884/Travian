@@ -403,8 +403,21 @@ class IncomingAttack:
 
     @property
     def is_threat(self) -> bool:
-        """True se il movimento puo' essere ostile (attacco/raid/ignoto)."""
-        return self.movement_type in ("attack", "raid", "unknown")
+        """True se il movimento puo' essere ostile (attacco/raid/ignoto).
+
+        ``unknown`` conta solo con una controparte identificabile
+        (nome attaccante o coordinate): le righe artefatto del parser
+        fallback — orologio server, card evento — hanno un countdown
+        ma nessuna sorgente e non devono alzare l'allarme.
+        """
+        if self.movement_type in ("attack", "raid"):
+            return True
+        if self.movement_type == "unknown":
+            return bool(
+                (self.attacker or "").strip()
+                or self.counterpart_x is not None
+            )
+        return False
 
 
 @dataclass

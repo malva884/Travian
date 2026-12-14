@@ -2898,7 +2898,7 @@ class TravianParser:
                     };
                     const incoming = [];
                     const outgoing = [];
-                    const pushRow = (table) => {
+                    const pushRow = (table, strict) => {
                         const r = parseTable(table);
                         // Sotto-elementi footer 'Arrivo in ...' /
                         // 'Arrival ...' senza truppe NON sono
@@ -2914,6 +2914,18 @@ class TravianParser:
                         // Salta tabelle senza countdown (es. 'truppe nel
                         // villaggio' nella stessa panoramica).
                         if (r.seconds <= 0) return;
+                        if (strict) {
+                            // Fallback card nuova UI: la riga e' un
+                            // movimento solo se mostra una controparte
+                            // (nome/link), coordinate o un conteggio
+                            // truppe. Orologio server e card evento
+                            // dentro #build portano un countdown ma
+                            // nessuno di questi segnali -> scartati.
+                            if (!r.attacker && r.cx === null &&
+                                !r.summary) {
+                                return;
+                            }
+                        }
                         const d = r.dir;
                         delete r.dir;
                         (d === 'out' ? outgoing : incoming).push(r);
@@ -2951,7 +2963,24 @@ class TravianParser:
                                 o => o !== el && el.contains(o)
                             )
                         );
-                        inner.forEach(pushRow);
+                        inner.forEach(el => {
+                            const t = (el.innerText || '').toLowerCase();
+                            // Orologio server / card evento: countdown
+                            // presente ma non e' un movimento truppe.
+                            if (/ora del server|server\\s?time|serverzeit|hora del servidor|czas serwera/.test(t)) {
+                                return;
+                            }
+                            const anc = el.closest(
+                                '[class*="troop" i],' +
+                                '[class*="movement" i],' +
+                                '[id*="troop" i],[id*="movement" i]'
+                            );
+                            if (!anc &&
+                                !/truppe|troop|attacco|attack|incurs|raid|sacchegg|rinforz|reinforc|in arrivo|in partenza|verso|contro/.test(t)) {
+                                return;
+                            }
+                            pushRow(el, true);
+                        });
                     }
                     return {
                         incoming: incoming,
